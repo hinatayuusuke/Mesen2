@@ -24,7 +24,7 @@
 #include "NES/Mappers/VsSystem/VsControlManager.h"
 #include "NES/Mappers/NSF/NsfMapper.h"
 #include "NES/Mappers/FDS/Fds.h"
-#include "NES/Mappers/FDS/SmbFdsTurboAudio.h"
+#include "NES/SmbTurboAudio.h"
 #include "Shared/Emulator.h"
 #include "Shared/Audio/SoundMixer.h"
 #include "Shared/SaveStateManager.h"
@@ -93,15 +93,15 @@ void NesConsole::ProcessCpuClock()
 	}
 }
 
-bool NesConsole::UsesSmbFdsTurboAudio() const
+bool NesConsole::UsesSmbTurboAudio() const
 {
-	return _smbFdsTurboAudio && _smbFdsTurboAudio->IsActive();
+	return _smbTurboAudio && _smbTurboAudio->IsActive();
 }
 
-void NesConsole::CaptureSmbFdsSoundRequests()
+void NesConsole::CaptureSmbSoundRequests(uint16_t address)
 {
-	if(_smbFdsTurboAudio) {
-		_smbFdsTurboAudio->CaptureSoundRequests();
+	if(_smbTurboAudio && address == _smbTurboAudio->GetSoundCallAddress()) {
+		_smbTurboAudio->CaptureSoundRequests();
 	}
 }
 
@@ -127,8 +127,8 @@ bool NesConsole::IsVsMainConsole()
 
 void NesConsole::Serialize(Serializer& s)
 {
-	if(!s.IsSaving() && _smbFdsTurboAudio) {
-		_smbFdsTurboAudio->Reset();
+	if(!s.IsSaving() && _smbTurboAudio) {
+		_smbTurboAudio->Reset();
 	}
 
 	SV(_cpu);
@@ -160,8 +160,8 @@ void NesConsole::Serialize(Serializer& s)
 
 void NesConsole::Reset()
 {
-	if(_smbFdsTurboAudio) {
-		_smbFdsTurboAudio->Reset();
+	if(_smbTurboAudio) {
+		_smbTurboAudio->Reset();
 	}
 
 	_memoryManager->Reset(true);
@@ -250,8 +250,8 @@ LoadRomResult NesConsole::LoadRom(VirtualFile& romFile)
 		_cpu->Reset(false, _region);
 		_mapper->OnAfterResetPowerOn();
 
-		if(!_hdAudioDevice && SmbFdsTurboAudio::Supports(romData)) {
-			_smbFdsTurboAudio.reset(new SmbFdsTurboAudio(*this));
+		if(!_hdAudioDevice) {
+			_smbTurboAudio = SmbTurboAudio::Create(*this, romData);
 		}
 	}
     return result;
@@ -312,8 +312,8 @@ void NesConsole::RunFrame()
 {
 	UpdateRegion();
 
-	if(_smbFdsTurboAudio) {
-		_smbFdsTurboAudio->BeginFrame();
+	if(_smbTurboAudio) {
+		_smbTurboAudio->BeginFrame();
 	}
 
 	uint32_t frame = _ppu->GetFrameCount();
@@ -334,8 +334,8 @@ void NesConsole::RunFrame()
 
 	_apu->EndFrame();
 
-	if(_smbFdsTurboAudio) {
-		_smbFdsTurboAudio->EndFrame();
+	if(_smbTurboAudio) {
+		_smbTurboAudio->EndFrame();
 	}
 
 	if(!_nextFrameOverclockDisabled) {

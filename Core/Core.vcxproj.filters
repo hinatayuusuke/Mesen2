@@ -322,6 +322,12 @@
     <ClInclude Include="NES\NesSoundMixer.h">
       <Filter>NES</Filter>
     </ClInclude>
+    <ClCompile Include="NES\SmbTurboAudio.cpp">
+      <Filter>NES</Filter>
+    </ClCompile>
+    <ClInclude Include="NES\SmbTurboAudio.h">
+      <Filter>NES</Filter>
+    </ClInclude>
     <ClInclude Include="NES\NesTypes.h">
       <Filter>NES</Filter>
     </ClInclude>
@@ -1265,12 +1271,6 @@
       <Filter>NES\Mappers\FDS</Filter>
     </ClCompile>
     <ClInclude Include="NES\Mappers\FDS\FdsInputButtons.h">
-      <Filter>NES\Mappers\FDS</Filter>
-    </ClInclude>
-    <ClCompile Include="NES\Mappers\FDS\SmbFdsTurboAudio.cpp">
-      <Filter>NES\Mappers\FDS</Filter>
-    </ClCompile>
-    <ClInclude Include="NES\Mappers\FDS\SmbFdsTurboAudio.h">
       <Filter>NES\Mappers\FDS</Filter>
     </ClInclude>
     <ClInclude Include="NES\Mappers\FDS\ModChannel.h">

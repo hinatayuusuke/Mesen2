@@ -5,15 +5,13 @@
 class NesConsole;
 struct RomData;
 
-class SmbFdsTurboAudio final : private INesMemoryHandler
+class SmbTurboAudio final : private INesMemoryHandler
 {
 public:
-	static constexpr uint16_t SoundCallAddress = 0x60EA;
+	~SmbTurboAudio();
 
-	explicit SmbFdsTurboAudio(NesConsole& console);
-	~SmbFdsTurboAudio();
-
-	static bool Supports(RomData& romData);
+	static unique_ptr<SmbTurboAudio> Create(NesConsole& console, RomData& romData);
+	uint16_t GetSoundCallAddress() const;
 	bool IsActive() const { return _audioConsole != nullptr; }
 	void BeginFrame();
 	void CaptureSoundRequests();
@@ -21,9 +19,9 @@ public:
 	void Reset();
 
 private:
-	static constexpr uint16_t ProgramStart = 0x6000;
-	static constexpr uint16_t ProgramEnd = 0xDFFF;
-	static constexpr uint16_t SoundRoutineAddress = 0xD2D0;
+	struct RomProfile;
+
+	static constexpr uint32_t ProgramSize = 0x8000;
 	static constexpr uint16_t CallStubAddress = 0x5000;
 	static constexpr uint16_t CallReturnAddress = CallStubAddress + 3;
 	static constexpr uint16_t ModeAddress = 0x0770;
@@ -33,7 +31,8 @@ private:
 	enum Request : size_t { Pause, AreaMusic, EventMusic, Noise, Square2, Square1, RequestCount };
 
 	NesConsole& _console;
-	std::array<uint8_t, ProgramEnd - ProgramStart + 1> _program = {};
+	const RomProfile& _profile;
+	std::array<uint8_t, ProgramSize> _program = {};
 	unique_ptr<NesConsole> _audioConsole;
 	std::array<uint8_t, RequestCount> _requests = {};
 	double _audioFrameProgress = 0.0;
@@ -42,6 +41,7 @@ private:
 	bool _invalidProgram = false;
 	bool _longAudioFrame = false;
 
+	SmbTurboAudio(NesConsole& console, const RomProfile& profile);
 	bool StartAudio();
 	bool RenderAudioFrame();
 	void GetMemoryRanges(MemoryRanges& ranges) override;

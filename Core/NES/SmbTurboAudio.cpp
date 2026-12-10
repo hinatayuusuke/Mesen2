@@ -1,5 +1,5 @@
 #include "pch.h"
-#include "NES/Mappers/FDS/SmbFdsTurboAudio.h"
+#include "NES/SmbTurboAudio.h"
 #include "NES/APU/NesApu.h"
 #include "NES/NesConsole.h"
 #include "NES/NesCpu.h"
@@ -13,20 +13,51 @@
 #include "Shared/Video/VideoRenderer.h"
 #include "Utilities/sha1.h"
 
-SmbFdsTurboAudio::SmbFdsTurboAudio(NesConsole& console) : _console(console)
+struct SmbTurboAudio::RomProfile
+{
+	RomFormat Format;
+	uint32_t PrgCrc32;
+	const char* ImageSha1;
+	uint16_t ProgramStart;
+	uint16_t SoundCallAddress;
+	uint16_t SoundRoutineAddress;
+	const char* ProgramSha1;
+};
+
+SmbTurboAudio::SmbTurboAudio(NesConsole& console, const RomProfile& profile)
+	: _console(console), _profile(profile)
 {
 }
 
-SmbFdsTurboAudio::~SmbFdsTurboAudio() = default;
+SmbTurboAudio::~SmbTurboAudio() = default;
 
-bool SmbFdsTurboAudio::Supports(RomData& romData)
+unique_ptr<SmbTurboAudio> SmbTurboAudio::Create(NesConsole& console, RomData& romData)
 {
-	return romData.Info.Format == RomFormat::Fds &&
-		romData.Info.Hash.PrgCrc32 == 0xE0890CF2 &&
-		SHA1::GetHash(romData.RawData) == "383AD8E3890A95DE9595F0A6087648F51177DA13";
+	static constexpr RomProfile profiles[] = {
+		// Super Mario Bros. (Japan/USA, PRG 0)
+		{ RomFormat::iNes, 0x5CF548D3, "EA343F4E445A9050D4B4FBAC2C77D0693B1D0922",
+			0x8000, 0x80E4, 0xF2D0, "FEFA1097449A3A11EBF8C6199E905996C5DC8FBD" },
+		// Super Mario Bros. (Japan, FDS)
+		{ RomFormat::Fds, 0xE0890CF2, "383AD8E3890A95DE9595F0A6087648F51177DA13",
+			0x6000, 0x60EA, 0xD2D0, "3634EB60AD0FBC60A07683CDF98CC6A1701B56A0" },
+	};
+
+	for(const RomProfile& profile : profiles) {
+		if(romData.Info.Format == profile.Format &&
+			romData.Info.Hash.PrgCrc32 == profile.PrgCrc32 &&
+			SHA1::GetHash(romData.RawData) == profile.ImageSha1) {
+			return unique_ptr<SmbTurboAudio>(new SmbTurboAudio(console, profile));
+		}
+	}
+	return nullptr;
 }
 
-void SmbFdsTurboAudio::BeginFrame()
+uint16_t SmbTurboAudio::GetSoundCallAddress() const
+{
+	return _profile.SoundCallAddress;
+}
+
+void SmbTurboAudio::BeginFrame()
 {
 	Emulator* emu = _console.GetEmulator();
 	uint32_t speed = emu->GetSettings()->GetEmulationSpeed();
@@ -42,15 +73,15 @@ void SmbFdsTurboAudio::BeginFrame()
 	}
 }
 
-bool SmbFdsTurboAudio::StartAudio()
+bool SmbTurboAudio::StartAudio()
 {
 	NesMemoryManager* memory = _console.GetMemoryManager();
 	for(size_t i = 0; i < _program.size(); i++) {
-		_program[i] = memory->DebugRead(static_cast<uint16_t>(ProgramStart + i));
+		_program[i] = memory->DebugRead(static_cast<uint16_t>(_profile.ProgramStart + i));
 	}
 
-	// Verify the loaded program too, since FDS save data can patch disk contents.
-	if(SHA1::GetHash(_program.data(), _program.size()) != "3634EB60AD0FBC60A07683CDF98CC6A1701B56A0") {
+	// Verify the loaded program too, since disk save patches and cheats can change it.
+	if(SHA1::GetHash(_program.data(), _program.size()) != _profile.ProgramSha1) {
 		return false;
 	}
 
@@ -62,13 +93,14 @@ bool SmbFdsTurboAudio::StartAudio()
 	return true;
 }
 
-void SmbFdsTurboAudio::CaptureSoundRequests()
+void SmbTurboAudio::CaptureSoundRequests()
 {
 	if(_frameSpeed == 0 || _invalidProgram) {
 		return;
 	}
 	NesMemoryManager* memory = _console.GetMemoryManager();
-	if(memory->DebugReadWord(SoundCallAddress + 1) != SoundRoutineAddress || (!_audioConsole && !StartAudio())) {
+	if(memory->DebugReadWord(_profile.SoundCallAddress + 1) != _profile.SoundRoutineAddress ||
+		(!_audioConsole && !StartAudio())) {
 		Reset();
 		_invalidProgram = true;
 		return;
@@ -90,7 +122,7 @@ void SmbFdsTurboAudio::CaptureSoundRequests()
 	}
 }
 
-bool SmbFdsTurboAudio::RenderAudioFrame()
+bool SmbTurboAudio::RenderAudioFrame()
 {
 	uint8_t* ram = _audioConsole->GetMemoryManager()->GetInternalRam();
 	ram[ModeAddress] = _gameMode;
@@ -107,9 +139,10 @@ bool SmbFdsTurboAudio::RenderAudioFrame()
 	cpu->GetState().SP = 0xFF;
 	uint64_t startCycle = cpu->GetCycleCount();
 	constexpr uint32_t soundRoutineCycleLimit = 10000;
+	const uint32_t programEnd = _profile.ProgramStart + ProgramSize;
 	while(cpu->GetPC() != CallReturnAddress) {
 		uint16_t pc = cpu->GetPC();
-		if((pc != CallStubAddress && (pc < SoundRoutineAddress || pc > ProgramEnd)) ||
+		if((pc != CallStubAddress && (pc < _profile.SoundRoutineAddress || pc >= programEnd)) ||
 			cpu->GetCycleCount() - startCycle >= soundRoutineCycleLimit) {
 			return false;
 		}
@@ -125,7 +158,7 @@ bool SmbFdsTurboAudio::RenderAudioFrame()
 	return true;
 }
 
-void SmbFdsTurboAudio::EndFrame()
+void SmbTurboAudio::EndFrame()
 {
 	if(!_audioConsole) {
 		return;
@@ -144,7 +177,7 @@ void SmbFdsTurboAudio::EndFrame()
 	}
 }
 
-void SmbFdsTurboAudio::Reset()
+void SmbTurboAudio::Reset()
 {
 	if(_audioConsole) {
 		_audioConsole.reset();
@@ -158,17 +191,22 @@ void SmbFdsTurboAudio::Reset()
 	_longAudioFrame = false;
 }
 
-void SmbFdsTurboAudio::GetMemoryRanges(MemoryRanges& ranges)
+void SmbTurboAudio::GetMemoryRanges(MemoryRanges& ranges)
 {
-	ranges.AddHandler(MemoryOperation::Read, ProgramStart, ProgramEnd);
+	uint16_t programEnd = static_cast<uint16_t>(_profile.ProgramStart + ProgramSize - 1);
+	ranges.AddHandler(MemoryOperation::Read, _profile.ProgramStart, programEnd);
 	ranges.AddHandler(MemoryOperation::Read, CallStubAddress, CallReturnAddress - 1);
 }
 
-uint8_t SmbFdsTurboAudio::ReadRam(uint16_t address)
+uint8_t SmbTurboAudio::ReadRam(uint16_t address)
 {
-	if(address >= ProgramStart) {
-		return _program[address - ProgramStart];
+	if(address >= _profile.ProgramStart) {
+		return _program[address - _profile.ProgramStart];
 	}
-	constexpr uint8_t callStub[] = { 0x20, SoundRoutineAddress & 0xFF, SoundRoutineAddress >> 8 };
+	const uint8_t callStub[] = {
+		0x20,
+		static_cast<uint8_t>(_profile.SoundRoutineAddress),
+		static_cast<uint8_t>(_profile.SoundRoutineAddress >> 8),
+	};
 	return callStub[address - CallStubAddress];
 }

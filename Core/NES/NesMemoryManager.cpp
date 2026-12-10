@@ -2,7 +2,6 @@
 #include "NES/NesMemoryManager.h"
 #include "NES/BaseMapper.h"
 #include "NES/NesConsole.h"
-#include "NES/Mappers/FDS/SmbFdsTurboAudio.h"
 #include "Shared/CheatManager.h"
 #include "Shared/Emulator.h"
 #include "Shared/EmuSettings.h"
@@ -135,8 +134,8 @@ uint8_t NesMemoryManager::Read(uint16_t addr, MemoryOperationType operationType)
 	}
 	if(_emu) {
 		_emu->ProcessMemoryRead<CpuType::Nes>(addr, value, operationType);
-		if(addr == SmbFdsTurboAudio::SoundCallAddress && operationType == MemoryOperationType::ExecOpCode && value == 0x20) {
-			_console->CaptureSmbFdsSoundRequests();
+		if(operationType == MemoryOperationType::ExecOpCode && value == 0x20) {
+			_console->CaptureSmbSoundRequests(addr);
 		}
 	}
 
