@@ -1,6 +1,9 @@
 name: Build Mesen
 
-on: [push]
+on:
+  push:
+    branches: ['**', '!turbo-normal-audio-nes']
+    tags: ['**', '!turbo-normal-audio-nes-*']
 
 env:
   DOTNET_CLI_TELEMETRY_OPTOUT: 1

@@ -1,0 +1,95 @@
+name: Release TurboNormalAudioNES for Windows
+
+on:
+  push:
+    branches: [turbo-normal-audio-nes]
+
+concurrency:
+  group: turbo-normal-audio-nes-windows-release
+
+jobs:
+  windows:
+    if: github.repository == 'hinatayuusuke/Mesen2'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      RELEASE_TAG: turbo-normal-audio-nes-v0.1.0
+      RELEASE_PACKAGE: TurboNormalAudioNES-v0.1.0-windows-x64.zip
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.x
+
+      - uses: microsoft/setup-msbuild@v2
+        with:
+          msbuild-architecture: x64
+
+      - name: Restore dependencies
+        run: dotnet restore Mesen.sln -r win-x64 -p:TargetFramework=net8.0 -p:SelfContained=true -p:PublishAot=false -p:OptimizeUi=true -p:BuildWithNetFrameworkHostedCompiler=true
+
+      - name: Build the Windows x64 core and UI
+        run: |
+          Set-Content UI/Dependencies/Internal/BuildSha.txt $env:GITHUB_SHA -NoNewline
+          msbuild Mesen.sln -nologo -m -t:UI -p:Configuration=Release -p:Platform=x64 -p:TargetFramework=net8.0 -p:SelfContained=true -p:PublishAot=false -p:OptimizeUi=true
+
+      - name: Publish a self-contained Windows build
+        run: |
+          $solutionDir = "$env:GITHUB_WORKSPACE/"
+          $publishDir = Join-Path $env:RUNNER_TEMP 'mesen-publish'
+          dotnet publish UI/UI.csproj --no-restore -c Release -r win-x64 --self-contained true -p:TargetFramework=net8.0 -p:Platform="Any CPU" -p:PublishAot=false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:OptimizeUi=true "-p:SolutionDir=$solutionDir" -o "$publishDir"
+
+      - name: Smoke-test the published executable
+        run: |
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'mesen-smoke'
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'mesen-publish') $smokeDir -Recurse
+          Set-Content (Join-Path $smokeDir 'settings.json') '{}'
+
+          # A minimal NROM that idles at $8002. Its first frame is enough to test the native core.
+          $rom = [byte[]]::new(16 + 16384 + 8192)
+          ([byte[]](0x4E, 0x45, 0x53, 0x1A, 1, 1)).CopyTo($rom, 0)
+          ([byte[]](0x78, 0xD8, 0x4C, 0x02, 0x80)).CopyTo($rom, 16)
+          ([byte[]](0, 0x80, 0, 0x80, 0, 0x80)).CopyTo($rom, 16 + 16384 - 6)
+          [IO.File]::WriteAllBytes((Join-Path $smokeDir 'smoke.nes'), $rom)
+          Set-Content (Join-Path $smokeDir 'smoke.lua') 'emu.addEventCallback(function() emu.exit(0) end, emu.eventType.endFrame)'
+
+          $process = Start-Process (Join-Path $smokeDir 'Mesen.exe') -WorkingDirectory $smokeDir -ArgumentList '--testRunner','--timeout=10','smoke.lua','smoke.nes' -PassThru
+          if (-not $process.WaitForExit(30000)) {
+            $process.Kill()
+            throw 'Mesen smoke test timed out'
+          }
+          if ($process.ExitCode -ne 0) {
+            throw "Mesen smoke test failed with exit code $($process.ExitCode)"
+          }
+
+      - name: Package the executable and license
+        run: |
+          $publishDir = Join-Path $env:RUNNER_TEMP 'mesen-publish'
+          Copy-Item LICENSE $publishDir
+          $files = Get-ChildItem $publishDir | Where-Object Extension -ne '.pdb'
+          Compress-Archive -Path $files.FullName -DestinationPath $env:RELEASE_PACKAGE
+          $hash = (Get-FileHash $env:RELEASE_PACKAGE -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content SHA256SUMS.txt "$hash  $env:RELEASE_PACKAGE" -Encoding ascii
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if (gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY 2>$null) {
+            Write-Host 'This release tag is already published.'
+            exit 0
+          }
+
+          @'
+          Mesen2 2.1.1をベースにしたWindows x64版です。ZIPを展開して `Mesen.exe` を起動してください。.NETランタイムは同梱しています。
+
+          対象の日本版『スーパーマリオブラザーズ』のFDSイメージを使い、早送り速度を200%に設定すると、ゲームは倍速で進み、音声は等倍で再生されます。FDSイメージと `disksys.rom` は各自で用意してください。
+          '@ | Set-Content release-notes.md -Encoding utf8
+
+          gh release create $env:RELEASE_TAG $env:RELEASE_PACKAGE SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'TurboNormalAudioNES v0.1.0 (Windows x64)' --notes-file release-notes.md
