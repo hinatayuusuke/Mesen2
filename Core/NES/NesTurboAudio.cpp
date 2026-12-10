@@ -363,10 +363,14 @@ bool NesTurboAudio::CopyInputs(const std::array<uint8_t, NesTurboAudioFrame::Ram
 
 void NesTurboAudio::ApplyExternalApuWrites(size_t start, size_t end)
 {
+	NesMemoryManager* memory = _audioConsole->GetMemoryManager();
+	size_t observedCount = _observedWrites.size();
 	for(size_t i = start; i < end; i++) {
 		uint32_t write = _externalApuWrites[i];
-		_audioConsole->GetApu()->WriteRam(static_cast<uint16_t>(write >> 8), static_cast<uint8_t>(write));
+		memory->Write(static_cast<uint16_t>(write >> 8), static_cast<uint8_t>(write), MemoryOperationType::Write);
 	}
+	// Verification compares only the writes produced by the isolated routine.
+	_observedWrites.resize(observedCount);
 }
 
 bool NesTurboAudio::RenderAudioFrame()
@@ -434,7 +438,7 @@ bool NesTurboAudio::RenderDriverFrame()
 			continue;
 		}
 		if(IsApuWrite(event.Address)) {
-			_audioConsole->GetApu()->WriteRam(event.Address, event.Value);
+			_audioConsole->GetMemoryManager()->Write(event.Address, event.Value, MemoryOperationType::Write);
 			continue;
 		}
 		if(_audioMapper) {
