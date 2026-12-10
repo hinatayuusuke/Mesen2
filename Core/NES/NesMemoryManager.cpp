@@ -135,10 +135,13 @@ uint8_t NesMemoryManager::Read(uint16_t addr, MemoryOperationType operationType)
 	if(_emu) {
 		_emu->ProcessMemoryRead<CpuType::Nes>(addr, value, operationType);
 		if(operationType == MemoryOperationType::ExecOpCode && value == 0x20) {
-			_console->CaptureSmbSoundRequests(addr);
+			_console->CaptureTurboSoundRequests(addr);
 		}
 	}
 
+	if(_audioTrace) {
+		_audioTrace->OnRead(addr, value, operationType);
+	}
 	_openBusHandler.SetOpenBus(value, addr == 0x4015);
 
 	return value;
@@ -147,6 +150,12 @@ uint8_t NesMemoryManager::Read(uint16_t addr, MemoryOperationType operationType)
 void NesMemoryManager::Write(uint16_t addr, uint8_t value, MemoryOperationType operationType)
 {
 	if(!_emu || _emu->ProcessMemoryWrite<CpuType::Nes>(addr, value, operationType)) {
+		if(_audioTrace) {
+			_audioTrace->OnWrite(addr, value);
+		}
+		if(_emu && addr >= 0x4000 && addr <= 0x4017) {
+			_console->ObserveTurboAudioWrite(addr, value);
+		}
 		_ramWriteHandlers[addr]->WriteRam(addr, value);
 		_openBusHandler.SetOpenBus(value, false);
 	}

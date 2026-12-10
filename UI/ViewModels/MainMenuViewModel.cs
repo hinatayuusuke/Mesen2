@@ -734,6 +734,54 @@ namespace Mesen.ViewModels
 			};
 		}
 
+		private MainMenuAction GetTurboAudioMenu(MainWindow wnd)
+		{
+			bool IsNesRunning() => IsGameRunning && MainWindow.RomInfo.ConsoleType == ConsoleType.Nes;
+
+			return new MainMenuAction() {
+				CustomText = ResourceHelper.GetMessage("TurboAudioMenu"),
+				SubActions = new List<object>() {
+					new MainMenuAction() {
+						CustomText = ResourceHelper.GetMessage("TurboAudioSelectRom"),
+						OnClick = async () => {
+							string? filename = await FileDialogHelper.OpenFile(null, wnd, "nes", "fds");
+							if(filename == null) {
+								return;
+							}
+							TurboAudioResult result = await Task.Run(() => EmuApi.RegisterTurboAudioRom(filename));
+							if(result == TurboAudioResult.NeedsRecording) {
+								if(await MesenMsgBox.Show(wnd, "TurboAudioNeedsRecording", MessageBoxButtons.OKCancel, MessageBoxIcon.Info) == DialogResult.OK) {
+									LoadRomHelper.LoadRom(filename);
+								}
+							} else {
+								await ShowTurboAudioResult(wnd, result);
+							}
+						}
+					},
+					new MainMenuAction() {
+						CustomText = ResourceHelper.GetMessage("TurboAudioStartRecording"),
+						IsEnabled = IsNesRunning,
+						OnClick = async () => await ShowTurboAudioResult(wnd, await Task.Run(EmuApi.BeginTurboAudioAnalysis))
+					},
+					new MainMenuAction() {
+						CustomText = ResourceHelper.GetMessage("TurboAudioFinishRecording"),
+						IsEnabled = IsNesRunning,
+						OnClick = async () => await ShowTurboAudioResult(wnd, await Task.Run(EmuApi.FinishTurboAudioAnalysis))
+					},
+					new MainMenuAction() {
+						CustomText = ResourceHelper.GetMessage("TurboAudioCancelRecording"),
+						IsEnabled = IsNesRunning,
+						OnClick = EmuApi.CancelTurboAudioAnalysis
+					}
+				}
+			};
+		}
+
+		private static async Task ShowTurboAudioResult(MainWindow wnd, TurboAudioResult result)
+		{
+			await MesenMsgBox.Show(wnd, "TurboAudio" + result, MessageBoxButtons.OK, MessageBoxIcon.Info);
+		}
+
 		private void InitToolMenu(MainWindow wnd)
 		{
 			ToolsMenuItems = new List<object>() {
@@ -760,6 +808,7 @@ namespace Mesen.ViewModels
 
 				GetSoundRecorderMenu(wnd),
 				GetVideoRecorderMenu(wnd),
+				GetTurboAudioMenu(wnd),
 
 				new ContextMenuSeparator() {
 					IsVisible = () => MainWindow.RomInfo.ConsoleType == ConsoleType.Nes

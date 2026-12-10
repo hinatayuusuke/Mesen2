@@ -13,6 +13,12 @@ using Avalonia.Media.Imaging;
 
 namespace Mesen.Interop
 {
+	public enum TurboAudioResult : uint
+	{
+		Registered, AlreadyRegistered, NeedsRecording, Unsupported, InvalidRom,
+		Recording, InsufficientTrace, VerificationFailed, SaveFailed, NotRecording
+	}
+
 	public class EmuApi
 	{
 		public const string DllName = "MesenCore.dll";
@@ -60,6 +66,11 @@ namespace Mesen.Interop
 			[MarshalAs(UnmanagedType.LPUTF8Str)]string filepath,
 			[MarshalAs(UnmanagedType.LPUTF8Str)]string? patchFile = null
 		);
+
+		[DllImport(DllPath)] public static extern TurboAudioResult RegisterTurboAudioRom([MarshalAs(UnmanagedType.LPUTF8Str)] string filename);
+		[DllImport(DllPath)] public static extern TurboAudioResult BeginTurboAudioAnalysis();
+		[DllImport(DllPath)] public static extern TurboAudioResult FinishTurboAudioAnalysis();
+		[DllImport(DllPath)] public static extern void CancelTurboAudioAnalysis();
 
 		[DllImport(DllPath, EntryPoint = "GetRomInfo")] private static extern void GetRomInfoWrapper(out InteropRomInfo romInfo);
 		public static RomInfo GetRomInfo()

@@ -1,5 +1,8 @@
 #include "Common.h"
 #include "Core/Shared/Emulator.h"
+#include "Core/Shared/EmulatorLock.h"
+#include "Core/NES/NesConsole.h"
+#include "Core/NES/NesTurboAudioProfile.h"
 #include "Core/Shared/EmuSettings.h"
 #include "Core/Shared/Video/VideoDecoder.h"
 #include "Core/Shared/Video/VideoRenderer.h"
@@ -136,6 +139,33 @@ extern "C" {
 	{
 		_emu->GetGameClient()->Disconnect();
 		return _emu->LoadRom((VirtualFile)filename, patchFile ? (VirtualFile)patchFile : VirtualFile());
+	}
+
+	DllExport TurboAudioResult __stdcall RegisterTurboAudioRom(const char* filename)
+	{
+		return NesTurboAudioProfile::Register(filename);
+	}
+
+	DllExport TurboAudioResult __stdcall BeginTurboAudioAnalysis()
+	{
+		auto lock = _emu->AcquireLock();
+		auto* nes = dynamic_cast<NesConsole*>(_emu->GetConsoleUnsafe());
+		return nes ? nes->BeginTurboAudioAnalysis() : TurboAudioResult::Unsupported;
+	}
+
+	DllExport TurboAudioResult __stdcall FinishTurboAudioAnalysis()
+	{
+		auto lock = _emu->AcquireLock();
+		auto* nes = dynamic_cast<NesConsole*>(_emu->GetConsoleUnsafe());
+		return nes ? nes->FinishTurboAudioAnalysis() : TurboAudioResult::NotRecording;
+	}
+
+	DllExport void __stdcall CancelTurboAudioAnalysis()
+	{
+		auto lock = _emu->AcquireLock();
+		if(auto* nes = dynamic_cast<NesConsole*>(_emu->GetConsoleUnsafe())) {
+			nes->CancelTurboAudioAnalysis();
+		}
 	}
 
 	DllExport void __stdcall AddKnownGameFolder(char* folder) { FolderUtilities::AddKnownGameFolder(folder); }

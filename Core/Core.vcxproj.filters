@@ -322,10 +322,22 @@
     <ClInclude Include="NES\NesSoundMixer.h">
       <Filter>NES</Filter>
     </ClInclude>
-    <ClCompile Include="NES\SmbTurboAudio.cpp">
+    <ClCompile Include="NES\NesTurboAudio.cpp">
       <Filter>NES</Filter>
     </ClCompile>
-    <ClInclude Include="NES\SmbTurboAudio.h">
+    <ClInclude Include="NES\NesTurboAudio.h">
+      <Filter>NES</Filter>
+    </ClInclude>
+    <ClCompile Include="NES\NesTurboAudioAnalysis.cpp">
+      <Filter>NES</Filter>
+    </ClCompile>
+    <ClInclude Include="NES\NesTurboAudioAnalysis.h">
+      <Filter>NES</Filter>
+    </ClInclude>
+    <ClCompile Include="NES\NesTurboAudioProfile.cpp">
+      <Filter>NES</Filter>
+    </ClCompile>
+    <ClInclude Include="NES\NesTurboAudioProfile.h">
       <Filter>NES</Filter>
     </ClInclude>
     <ClInclude Include="NES\NesTypes.h">

@@ -92,7 +92,7 @@ void NesSoundMixer::PlayAudioBuffer(uint32_t time)
 		ProcessVsDualSystemAudio();
 	}
 
-	if(_console->UsesSmbTurboAudio()) {
+	if(_console->UsesNesTurboAudio()) {
 		_sampleCount = 0;
 		UpdateRates(false);
 	} else {

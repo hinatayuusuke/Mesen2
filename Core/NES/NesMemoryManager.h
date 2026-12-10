@@ -13,6 +13,15 @@ class CheatManager;
 class Emulator;
 class NesConsole;
 
+class INesAudioTrace
+{
+public:
+	virtual void OnRead(uint16_t address, uint8_t value, MemoryOperationType operation) = 0;
+	virtual void OnWrite(uint16_t address, uint8_t value) = 0;
+protected:
+	~INesAudioTrace() = default;
+};
+
 class NesMemoryManager : public ISerializable
 {
 private:
@@ -24,6 +33,7 @@ private:
 	CheatManager* _cheatManager = nullptr;
 	NesConsole* _console = nullptr;
 	BaseMapper* _mapper = nullptr;
+	INesAudioTrace* _audioTrace = nullptr;
 
 	uint8_t* _internalRam = nullptr;
 	uint32_t _internalRamSize = 0;
@@ -53,6 +63,7 @@ public:
 	void DebugWrite(uint16_t addr, uint8_t value, bool disableSideEffects = true);
 
 	uint8_t* GetInternalRam();
+	void SetAudioTrace(INesAudioTrace* trace) { _audioTrace = trace; }
 
 	uint8_t Read(uint16_t addr, MemoryOperationType operationType = MemoryOperationType::Read);
 	void Write(uint16_t addr, uint8_t value, MemoryOperationType operationType);

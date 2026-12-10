@@ -66,6 +66,7 @@ public:
 
 	void PlayAudioBuffer(uint32_t cycle);
 	void PlayBufferedAudio();
+	void DiscardBufferedAudio() { _sampleCount = 0; }
 	void AddDelta(AudioChannel channel, uint32_t time, int16_t delta);
 
 	void Serialize(Serializer& s) override;

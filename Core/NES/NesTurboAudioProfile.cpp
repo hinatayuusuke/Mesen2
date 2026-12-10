@@ -1,0 +1,155 @@
+#include "pch.h"
+#include "NES/NesTurboAudioProfile.h"
+#include "NES/RomData.h"
+#include "NES/Loaders/RomLoader.h"
+#include "Utilities/FolderUtilities.h"
+#include "Utilities/VirtualFile.h"
+#include "Utilities/sha1.h"
+#include <filesystem>
+#include <fstream>
+
+namespace
+{
+	constexpr char SmbPrgHash[] = "FEFA1097449A3A11EBF8C6199E905996C5DC8FBD";
+	constexpr char SmbFdsPrgHash[] = "3634EB60AD0FBC60A07683CDF98CC6A1701B56A0";
+
+	std::filesystem::path ProfilePath(const string& imageHash)
+	{
+		return std::filesystem::u8path(FolderUtilities::GetHomeFolder()) / "TurboAudio" / (imageHash + ".txt");
+	}
+
+	std::optional<NesTurboAudioProfile> Builtin(const RomData& rom, const string& imageHash)
+	{
+		if(rom.Info.Format == RomFormat::iNes && imageHash == "EA343F4E445A9050D4B4FBAC2C77D0693B1D0922") {
+			return NesTurboAudioProfile{ 0x8000, 0x80E4, 0xF2D0, SmbPrgHash, true, {}, {} };
+		}
+		if(rom.Info.Format == RomFormat::Fds && imageHash == "383AD8E3890A95DE9595F0A6087648F51177DA13") {
+			return NesTurboAudioProfile{ 0x6000, 0x60EA, 0xD2D0, SmbFdsPrgHash, true, {}, {} };
+		}
+		return {};
+	}
+
+	bool ReadAddresses(istream& in, vector<uint16_t>& addresses)
+	{
+		size_t count;
+		if(!(in >> count) || count > 0x700) {
+			return false;
+		}
+		uint32_t address;
+		for(size_t i = 0; i < count; i++) {
+			if(!(in >> address) || address >= 0x800 || (address >= 0x100 && address < 0x200) ||
+				(!addresses.empty() && address <= addresses.back())) {
+				return false;
+			}
+			addresses.push_back(static_cast<uint16_t>(address));
+		}
+		return true;
+	}
+}
+
+bool NesTurboAudioProfile::CanRecord(const RomData& rom)
+{
+	return rom.Info.Format == RomFormat::iNes && rom.Info.MapperID == 0 &&
+		(rom.PrgRom.size() == 0x4000 || rom.PrgRom.size() == 0x8000);
+}
+
+string NesTurboAudioProfile::FixedProgramHash(const RomData& rom)
+{
+	vector<uint8_t> program = rom.PrgRom;
+	if(program.size() == 0x4000) {
+		program.insert(program.end(), rom.PrgRom.begin(), rom.PrgRom.end());
+	}
+	return SHA1::GetHash(program);
+}
+
+std::optional<NesTurboAudioProfile> NesTurboAudioProfile::Find(RomData& rom)
+{
+	if(rom.Info.Format != RomFormat::Fds && !CanRecord(rom)) {
+		return {};
+	}
+	string imageHash = SHA1::GetHash(rom.RawData);
+	if(auto profile = Builtin(rom, imageHash)) {
+		return profile;
+	}
+	if(!CanRecord(rom)) {
+		return {};
+	}
+	std::filesystem::path path = ProfilePath(imageHash);
+	std::error_code error;
+	if(std::filesystem::file_size(path, error) > 32768 || error) {
+		return {};
+	}
+	std::ifstream in(path);
+	string header;
+	NesTurboAudioProfile profile;
+	uint32_t address, entry, smb;
+	if(!(in >> header >> address >> entry >> smb >> profile.ProgramHash) ||
+		header != "MesenTurboAudio1" || (address != 0 && (address < 0x8000 || address > 0xFFFC)) ||
+		entry < 0x8000 || entry > 0xFFFF || smb > 1 || profile.ProgramHash != FixedProgramHash(rom) ||
+		!ReadAddresses(in, profile.Inputs) || !ReadAddresses(in, profile.Queues)) {
+		return {};
+	}
+	profile.CallAddress = static_cast<uint16_t>(address);
+	profile.Entry = static_cast<uint16_t>(entry);
+	profile.Smb = smb != 0;
+	if(profile.Smb && (profile.ProgramHash != SmbPrgHash || address != 0x80E4 || entry != 0xF2D0)) {
+		return {};
+	}
+	for(uint16_t queue : profile.Queues) {
+		if(!std::binary_search(profile.Inputs.begin(), profile.Inputs.end(), queue)) {
+			return {};
+		}
+	}
+	return profile;
+}
+
+TurboAudioResult NesTurboAudioProfile::Register(string filename)
+{
+	VirtualFile file(filename);
+	RomData rom;
+	if(!RomLoader::LoadFile(file, rom, false) || rom.Error) {
+		return TurboAudioResult::InvalidRom;
+	}
+	if(Find(rom)) {
+		return TurboAudioResult::AlreadyRegistered;
+	}
+	if(!CanRecord(rom)) {
+		return TurboAudioResult::Unsupported;
+	}
+	if(FixedProgramHash(rom) == SmbPrgHash) {
+		NesTurboAudioProfile profile{ 0x8000, 0x80E4, 0xF2D0, SmbPrgHash, true, {}, {} };
+		return profile.Save(SHA1::GetHash(rom.RawData)) ? TurboAudioResult::Registered : TurboAudioResult::SaveFailed;
+	}
+	return TurboAudioResult::NeedsRecording;
+}
+
+bool NesTurboAudioProfile::Save(const string& imageHash) const
+{
+	namespace fs = std::filesystem;
+	fs::path path = ProfilePath(imageHash);
+	fs::path temp = path;
+	temp += ".tmp";
+	std::error_code error;
+	fs::create_directories(path.parent_path(), error);
+	if(error) {
+		return false;
+	}
+	std::ofstream out(temp, std::ios::trunc);
+	out << "MesenTurboAudio1\n" << CallAddress << ' ' << Entry << ' ' << Smb << ' ' << ProgramHash << '\n';
+	for(const vector<uint16_t>* addresses : { &Inputs, &Queues }) {
+		out << addresses->size();
+		for(uint16_t address : *addresses) {
+			out << ' ' << address;
+		}
+		out << '\n';
+	}
+	out.close();
+	if(out) {
+		fs::rename(temp, path, error);
+		if(!error) {
+			return true;
+		}
+	}
+	fs::remove(temp, error);
+	return false;
+}

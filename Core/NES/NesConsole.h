@@ -15,7 +15,9 @@ class NesControlManager;
 class BaseMapper;
 class EmuSettings;
 class NesSoundMixer;
-class SmbTurboAudio;
+class NesTurboAudio;
+class NesTurboAudioAnalysis;
+enum class TurboAudioResult : uint32_t;
 class INesMemoryHandler;
 class BaseVideoFilter;
 class BaseControlManager;
@@ -34,7 +36,7 @@ enum class GameSystem;
 class NesConsole final : public IConsole
 {
 private:
-	friend class SmbTurboAudio;
+	friend class NesTurboAudio;
 
 	Emulator* _emu = nullptr;
 
@@ -48,7 +50,10 @@ private:
 	unique_ptr<BaseMapper> _mapper;
 	unique_ptr<NesControlManager> _controlManager;
 	unique_ptr<NesSoundMixer> _mixer;
-	unique_ptr<SmbTurboAudio> _smbTurboAudio;
+	unique_ptr<NesTurboAudio> _turboAudio;
+	unique_ptr<NesTurboAudioAnalysis> _turboAudioAnalysis;
+	string _turboAudioImageHash;
+	string _turboAudioProgramHash;
 
 	safe_ptr<HdPackData> _hdData;
 	unique_ptr<HdAudioDevice> _hdAudioDevice;
@@ -86,8 +91,12 @@ public:
 
 	void ProcessCpuClock();
 	bool IsAudioOnly() const { return _audioOnly; }
-	bool UsesSmbTurboAudio() const;
-	void CaptureSmbSoundRequests(uint16_t address);
+	bool UsesNesTurboAudio() const;
+	void CaptureTurboSoundRequests(uint16_t address);
+	void ObserveTurboAudioWrite(uint16_t address, uint8_t value);
+	TurboAudioResult BeginTurboAudioAnalysis();
+	TurboAudioResult FinishTurboAudioAnalysis();
+	void CancelTurboAudioAnalysis();
 
 	Epsm* GetEpsm();
 
