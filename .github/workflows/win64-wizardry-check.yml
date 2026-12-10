@@ -1,0 +1,38 @@
+name: Build Win64 for Wizardry verification
+
+on:
+  push:
+    branches: [win64-wizardry-check]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.x
+      - name: Build the Win64 single-file application
+        shell: pwsh
+        run: |
+          Set-Content UI/Dependencies/Internal/BuildSha.txt 'fcd701f312e24dc0e47842ac4439019adc5ed9d7' -NoNewline
+          ./Build-Win64SingleFile.ps1 -OutputDirectory 'build/wizardry-verification'
+          Copy-Item LICENSE build/wizardry-verification/
+          $hash = (Get-FileHash build/wizardry-verification/Mesen.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content build/wizardry-verification/SHA256SUMS.txt "$hash  Mesen.exe" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TurboNormalAudioNES-Win64-fcd701f
+          path: |
+            build/wizardry-verification/Mesen.exe
+            build/wizardry-verification/LICENSE
+            build/wizardry-verification/SHA256SUMS.txt
+          if-no-files-found: error
