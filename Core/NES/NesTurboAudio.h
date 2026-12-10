@@ -5,9 +5,10 @@
 #include "NES/NesTurboAudioProfile.h"
 
 class NesConsole;
+class NesTurboAudioAnalysis;
 struct RomData;
 
-struct NesTurboAudioFrame
+struct NesTurboAudioRam
 {
 	static constexpr size_t InternalRamSize = 0x800;
 	static constexpr size_t CartRamSize = 0x2000;
@@ -18,13 +19,6 @@ struct NesTurboAudioFrame
 		return address < 0x2000 ? (address & 0x7FF) : InternalRamSize + address - 0x6000;
 	}
 
-	std::array<uint8_t, RamSize> Ram;
-	NesCpuState Cpu;
-	MMC1::AudioState Mapper;
-	NesTurboAudioProfile::PrgBanks Banks;
-	vector<uint32_t> Writes;
-	vector<uint32_t> ExternalApuWrites;
-	size_t ApuWritesBeforeCall = 0;
 };
 
 class NesTurboAudio final : private INesMemoryHandler, private INesAudioTrace
@@ -33,12 +27,12 @@ public:
 	~NesTurboAudio();
 
 	static unique_ptr<NesTurboAudio> Create(NesConsole& console, RomData& romData);
-	static bool Verify(NesConsole& console, const NesTurboAudioProfile& profile, const vector<NesTurboAudioFrame>& frames);
 	static bool IsApuWrite(uint16_t address);
 	static bool IsApuDummyRead(uint16_t address, MemoryOperationType operation);
 	static MMC1* GetMmc1(NesConsole& console);
 	static NesTurboAudioProfile::PrgBanks GetPrgBanks(MMC1& mapper);
 	bool IsActive() const { return _audioConsole != nullptr; }
+	bool TracksSharedRam() const { return _profile.Analyzed() && !_profile.SharedRam.empty(); }
 	void BeginFrame();
 	void ObserveSourceInstruction(uint16_t address, uint8_t opcode);
 	void ObserveSourceWrite(uint16_t address, uint8_t value);
@@ -47,6 +41,7 @@ public:
 
 private:
 	friend class NesConsole;
+	friend class NesTurboAudioAnalysis;
 	static constexpr uint32_t ProgramSize = 0x8000;
 	static constexpr uint16_t CallStubAddress = 0x5000;
 	static constexpr uint16_t CallReturnAddress = CallStubAddress + 3;
@@ -59,11 +54,27 @@ private:
 	{
 		uint16_t Address;
 		uint8_t Value = 0;
+		bool Periodic = false;
 		NesCpuState Cpu = {};
 		MMC1::AudioState Mapper = {};
 		NesTurboAudioProfile::PrgBanks Banks = {};
-		std::array<uint8_t, 8> Inputs = {};
+		vector<uint8_t> Inputs = {};
 	};
+
+	struct TimedWrite
+	{
+		uint16_t Cycle;
+		uint16_t Address;
+		uint8_t Value;
+	};
+
+	using Channels = std::array<uint16_t, 5>;
+	static string SaveAudioState(NesConsole& console);
+	bool LoadAudioState(const string& snapshot);
+	static Channels GetChannels(NesConsole& console);
+	static bool IsDriverRam(uint16_t address, bool banked);
+	static uint16_t NormalizeRamAddress(uint16_t address);
+	static void CopyDriverRam(NesConsole& console, MMC1* mapper, std::array<uint8_t, NesTurboAudioRam::RamSize>& ram);
 
 	NesConsole& _console;
 	NesTurboAudioProfile _profile;
@@ -78,21 +89,22 @@ private:
 	bool _longAudioFrame = false;
 	bool _capturedRequest = false;
 	bool _unsupportedAccess = false;
-	bool _verifying = false;
 	bool _sourceRoutineActive = false;
 	unsigned _sourceCallsInFrame = 0;
 	uint16_t _sourceReturnAddress = 0;
 	NesCpuState _sourceCpu;
 	MMC1::AudioState _sourceMapperState = {};
 	NesTurboAudioProfile::PrgBanks _sourceBanks = {};
-	std::array<uint8_t, NesTurboAudioFrame::RamSize> _inputs = {};
-	vector<uint32_t> _observedWrites;
+	std::array<uint8_t, NesTurboAudioRam::RamSize> _inputs = {};
 	vector<uint32_t> _externalApuWrites;
 	size_t _apuWritesBeforeCall = 0;
 	vector<DriverEvent> _driverEvents;
 	uint16_t _callTarget = 0;
+	uint16_t _sourceInstruction = 0;
 	uint8_t _driverStackPointer = 0;
 	bool _insideDriverCall = false;
+	uint64_t _verificationStart = 0;
+	vector<TimedWrite>* _timedWrites = nullptr;
 
 	NesTurboAudio(NesConsole& console, const NesTurboAudioProfile& profile);
 	bool StartAudio(bool forPlayback);
@@ -100,12 +112,13 @@ private:
 	void CaptureDriverCall(uint16_t address);
 	bool QueueDriverEvent(const DriverEvent& event);
 	bool IsDriverEntry(uint16_t address) const;
+	bool ExecuteDriverEvent(const DriverEvent& event);
 	bool RenderAudioFrame();
 	bool RenderDriverFrame();
 	bool RunSoundRoutine();
 	bool ExecuteDriverCall(uint16_t entry, const NesCpuState& sourceCpu);
 	void FinishAudioFrame(uint32_t usedCycles);
-	bool CopyInputs(const std::array<uint8_t, NesTurboAudioFrame::RamSize>& ram);
+	bool CopyInputs(const std::array<uint8_t, NesTurboAudioRam::RamSize>& ram);
 	void ApplyExternalApuWrites(size_t start, size_t end);
 	void OnRead(uint16_t address, uint8_t value, MemoryOperationType operation) override;
 	void OnWrite(uint16_t address, uint8_t value) override;

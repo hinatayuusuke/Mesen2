@@ -153,7 +153,8 @@ void NesMemoryManager::Write(uint16_t addr, uint8_t value, MemoryOperationType o
 		if(_audioTrace) {
 			_audioTrace->OnWrite(addr, value);
 		}
-		if(_emu && addr >= 0x4000 && addr <= 0x4017) {
+		if(_emu && ((addr >= 0x4000 && addr <= 0x4017) ||
+			(_console->HasTurboAudioProfile() && _console->TracksTurboAudioRam()))) {
 			_console->ObserveTurboAudioWrite(addr, value);
 		}
 		_ramWriteHandlers[addr]->WriteRam(addr, value);
