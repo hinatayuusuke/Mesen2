@@ -26,6 +26,14 @@ namespace
 		if(rom.Info.Format == RomFormat::Fds && imageHash == "383AD8E3890A95DE9595F0A6087648F51177DA13") {
 			return NesTurboAudioProfile{ 0x6000, 0x60EA, 0xD2D0, SmbFdsPrgHash, true, {}, {}, 0, {} };
 		}
+		if(rom.Info.Format == RomFormat::iNes && rom.Info.MapperID == 0 && imageHash == "169494288B0424902EC29503229A828A8071E414") {
+			return NesTurboAudioProfile{ 0x8000, 0, 0xEBEC, "DC68972AC4D087FA5AA7C7180465F438BE02FFE3", false,
+				{ 0x1D, 0x3F, 0x40, 0x43, 0x47, 0x4A, 0xC0, 0xC1 }, {}, 0, {}, NesTurboAudioDriver::MachRider };
+		}
+		if(rom.Info.Format == RomFormat::iNes && rom.Info.MapperID == 1 && imageHash == "EE0AFB257550ED358546889457F88967C5E420FA") {
+			return NesTurboAudioProfile{ 0x8000, 0, 0xC019, "4F5C643E6B2C960C3A9E010CB76499AED8408A7A", false,
+				{ 0x0501, 0x0507 }, {}, 0x7C019, {}, NesTurboAudioDriver::DragonQuest4 };
+		}
 		return {};
 	}
 

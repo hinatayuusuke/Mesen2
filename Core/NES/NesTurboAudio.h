@@ -55,6 +55,16 @@ private:
 
 	enum Request : size_t { Pause, AreaMusic, EventMusic, Noise, Square2, Square1, RequestCount };
 
+	struct DriverEvent
+	{
+		uint16_t Address;
+		uint8_t Value = 0;
+		NesCpuState Cpu = {};
+		MMC1::AudioState Mapper = {};
+		NesTurboAudioProfile::PrgBanks Banks = {};
+		std::array<uint8_t, 8> Inputs = {};
+	};
+
 	NesConsole& _console;
 	NesTurboAudioProfile _profile;
 	std::array<uint8_t, ProgramSize> _program = {};
@@ -79,12 +89,22 @@ private:
 	vector<uint32_t> _observedWrites;
 	vector<uint32_t> _externalApuWrites;
 	size_t _apuWritesBeforeCall = 0;
+	vector<DriverEvent> _driverEvents;
+	uint16_t _callTarget = 0;
+	uint8_t _driverStackPointer = 0;
+	bool _insideDriverCall = false;
 
 	NesTurboAudio(NesConsole& console, const NesTurboAudioProfile& profile);
 	bool StartAudio(bool forPlayback);
 	void CaptureSoundRequests(uint16_t address);
+	void CaptureDriverCall(uint16_t address);
+	bool QueueDriverEvent(const DriverEvent& event);
+	bool IsDriverEntry(uint16_t address) const;
 	bool RenderAudioFrame();
+	bool RenderDriverFrame();
 	bool RunSoundRoutine();
+	bool ExecuteDriverCall(uint16_t entry, const NesCpuState& sourceCpu);
+	void FinishAudioFrame(uint32_t usedCycles);
 	bool CopyInputs(const std::array<uint8_t, NesTurboAudioFrame::RamSize>& ram);
 	void ApplyExternalApuWrites(size_t start, size_t end);
 	void OnRead(uint16_t address, uint8_t value, MemoryOperationType operation) override;
