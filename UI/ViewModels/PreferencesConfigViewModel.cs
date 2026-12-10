@@ -46,6 +46,8 @@ namespace Mesen.ViewModels
 				EmulatorShortcut.ToggleRecordVideo,
 				EmulatorShortcut.ToggleRecordAudio,
 				EmulatorShortcut.ToggleRecordMovie,
+				EmulatorShortcut.BeginTurboAudioAnalysis,
+				EmulatorShortcut.FinishTurboAudioAnalysis,
 
 				EmulatorShortcut.TakeScreenshot,
 				EmulatorShortcut.RunSingleFrame,

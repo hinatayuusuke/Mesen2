@@ -1034,6 +1034,9 @@ enum class EmulatorShortcut
 	StartRecordHdPack,
 	StopRecordHdPack,
 
+	BeginTurboAudioAnalysis,
+	FinishTurboAudioAnalysis,
+
 	ShortcutCount,
 };
 

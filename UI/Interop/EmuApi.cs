@@ -16,7 +16,8 @@ namespace Mesen.Interop
 	public enum TurboAudioResult : uint
 	{
 		Registered, AlreadyRegistered, NeedsRecording, Unsupported, InvalidRom,
-		Recording, InsufficientTrace, VerificationFailed, SaveFailed, NotRecording
+		Recording, InsufficientTrace, VerificationFailed, SaveFailed, NotRecording,
+		Extended, LegacyCoverageRequired, VerificationDataUnavailable, VerificationHistoryFull
 	}
 
 	public class EmuApi

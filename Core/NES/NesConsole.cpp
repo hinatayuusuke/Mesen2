@@ -118,7 +118,7 @@ bool NesConsole::TracksTurboAudioRam() const
 
 TurboAudioResult NesConsole::BeginTurboAudioAnalysis()
 {
-	if(_turboAudio && _turboAudioProgramHash.empty()) {
+	if(_turboAudio && (_turboAudioProgramHash.empty() || !_turboAudio->_profile.Analyzed())) {
 		return TurboAudioResult::AlreadyRegistered;
 	}
 	if(_turboAudioProgramHash.empty() || _region != ConsoleRegion::Ntsc ||
@@ -141,11 +141,11 @@ TurboAudioResult NesConsole::FinishTurboAudioAnalysis()
 		return TurboAudioResult::NotRecording;
 	}
 	NesTurboAudioProfile profile;
-	TurboAudioResult result = _turboAudioAnalysis->Finish(profile);
+	TurboAudioResult result = _turboAudioAnalysis->Finish(profile, _turboAudio ? &_turboAudio->_profile : nullptr);
 	if(result != TurboAudioResult::InsufficientTrace) {
 		CancelTurboAudioAnalysis();
 	}
-	if(result == TurboAudioResult::Registered) {
+	if(result == TurboAudioResult::Registered || result == TurboAudioResult::Extended) {
 		_turboAudio.reset(new NesTurboAudio(*this, profile));
 	}
 	return result;

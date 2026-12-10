@@ -7,6 +7,7 @@
 #include "Utilities/sha1.h"
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 
 namespace
 {
@@ -135,6 +136,31 @@ namespace
 		profile.OutputBlock = { { static_cast<uint16_t>(start), startOffset }, { static_cast<uint16_t>(stop), stopOffset } };
 		return !std::binary_search(profile.Commands.begin(), profile.Commands.end(), profile.OutputBlock->Start);
 	}
+
+	bool ReadEvidenceReferences(istream& in, NesTurboAudioProfile& profile)
+	{
+		in >> std::ws;
+		if(in.eof()) {
+			return true;
+		}
+		string tag;
+		size_t count;
+		unsigned protectLegacy;
+		if(!(in >> tag >> protectLegacy >> count) || tag != "Evidence1" || protectLegacy > 1 ||
+			count == 0 || count > NesTurboAudioProfile::MaxEvidenceFiles) {
+			return false;
+		}
+		profile.ProtectLegacy = protectLegacy != 0;
+		for(size_t i = 0; i < count; i++) {
+			string hash;
+			if(!(in >> hash) || hash.size() != 40 || hash.find_first_not_of("0123456789ABCDEF") != string::npos ||
+				std::find(profile.Evidence.begin(), profile.Evidence.end(), hash) != profile.Evidence.end()) {
+				return false;
+			}
+			profile.Evidence.push_back(std::move(hash));
+		}
+		return (in >> std::ws).eof();
+	}
 }
 
 bool NesTurboAudioProfile::CanRecord(const RomData& rom)
@@ -176,9 +202,12 @@ std::optional<NesTurboAudioProfile> NesTurboAudioProfile::Find(RomData& rom)
 	if(std::filesystem::file_size(path, error) > (banked ? 131072 : 32768) || error) {
 		return builtin;
 	}
-	std::ifstream in(path);
+	std::ifstream in(path, std::ios::binary);
 	string header;
 	NesTurboAudioProfile profile;
+	profile.FileHash = SHA1::GetHash(in);
+	in.clear();
+	in.seekg(0);
 	uint32_t address, entry, smb;
 	if(!(in >> header >> address >> entry >> smb >> profile.ProgramHash)) {
 		return builtin;
@@ -202,6 +231,7 @@ std::optional<NesTurboAudioProfile> NesTurboAudioProfile::Find(RomData& rom)
 			(buffered && !ReadOutputBlock(in, profile, rom.PrgRom.size(), banked))) {
 			return builtin;
 		}
+		profile.EvidenceInvalid = !ReadEvidenceReferences(in, profile);
 		return profile;
 	}
 	if(banked && !ReadBanks(in, profile, rom.PrgRom.size())) {
@@ -238,18 +268,39 @@ TurboAudioResult NesTurboAudioProfile::Register(string filename)
 	return TurboAudioResult::NeedsRecording;
 }
 
-bool NesTurboAudioProfile::Save(const string& imageHash) const
+bool NesTurboAudioProfile::Save(const string& imageHash, const string* expectedFileHash)
 {
 	namespace fs = std::filesystem;
+	static std::mutex saveLock;
+	static uint64_t nextTemp = 0;
+	std::lock_guard<std::mutex> lock(saveLock);
 	fs::path path = ProfilePath(imageHash);
 	fs::path temp = path;
-	temp += ".tmp";
+	temp += ".tmp-" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) +
+		"-" + std::to_string(nextTemp++);
 	std::error_code error;
 	fs::create_directories(path.parent_path(), error);
 	if(error) {
 		return false;
 	}
-	std::ofstream out(temp, std::ios::trunc);
+	auto isCurrentGeneration = [&]() {
+		if(!expectedFileHash) {
+			return true;
+		}
+		bool exists = fs::exists(path, error);
+		if(error || exists != !expectedFileHash->empty()) {
+			return false;
+		}
+		if(!exists) {
+			return true;
+		}
+		std::ifstream current(path, std::ios::binary);
+		return current && fs::file_size(path, error) <= 131072 && !error && SHA1::GetHash(current) == *expectedFileHash;
+	};
+	if(!isCurrentGeneration()) {
+		return false;
+	}
+	std::ofstream out(temp, std::ios::binary | std::ios::trunc);
 	out << (OutputBlock ? "MesenTurboAudio4\n" : Analyzed() ? "MesenTurboAudio3\n" : Banked() ? "MesenTurboAudio2\n" : "MesenTurboAudio1\n")
 		<< CallAddress << ' ' << Entry << ' ' << Smb << ' ' << ProgramHash << '\n';
 	for(const vector<uint16_t>* addresses : { &Inputs, &Queues }) {
@@ -287,10 +338,24 @@ bool NesTurboAudioProfile::Save(const string& imageHash) const
 		const auto& [start, stop] = *OutputBlock;
 		out << start.first << ' ' << start.second << ' ' << stop.first << ' ' << stop.second << '\n';
 	}
+	if(!Evidence.empty()) {
+		out << "Evidence1 " << ProtectLegacy << ' ' << Evidence.size() << '\n';
+		for(const string& hash : Evidence) {
+			out << hash << '\n';
+		}
+	}
 	out.close();
-	if(out) {
+	if(out && isCurrentGeneration()) {
+		std::ifstream saved(temp, std::ios::binary);
+		if(!saved) {
+			fs::remove(temp, error);
+			return false;
+		}
+		string hash = SHA1::GetHash(saved);
+		saved.close();
 		fs::rename(temp, path, error);
 		if(!error) {
+			FileHash = std::move(hash);
 			return true;
 		}
 	}

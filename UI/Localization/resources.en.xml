@@ -1746,6 +1746,10 @@
 		<Message ID="TurboAudioVerificationFailed">The captured sound did not pass verification. Open Tools → Log Window for the first replay difference.</Message>
 		<Message ID="TurboAudioSaveFailed">The audio profile could not be saved in the Mesen home folder.</Message>
 		<Message ID="TurboAudioNotRecording">Start audio analysis while the game is running before verifying its profile.</Message>
+		<Message ID="TurboAudioExtended">Recording added to the audio profile. Previous recordings and the new recording passed verification.</Message>
+		<Message ID="TurboAudioLegacyCoverageRequired">The existing profile needs verification data before this recording can change its audio settings. Record scenes where the existing profile already works, then retry the new scene.</Message>
+		<Message ID="TurboAudioVerificationDataUnavailable">The existing audio profile is still active. Its verification data is missing, incompatible, or damaged.</Message>
+		<Message ID="TurboAudioVerificationHistoryFull">The verification history is full. The current audio profile is still active.</Message>
 		<Message ID="LastSession">Last Session</Message>
 		<Message ID="AutoSave">Auto-save</Message>
 		<Message ID="SlotNumber">Slot #{0}</Message>
@@ -1958,6 +1962,8 @@ E
 			<Value ID="ToggleRecordVideo">Start/Stop Recording Video</Value>
 			<Value ID="ToggleRecordAudio">Start/Stop Recording Audio</Value>
 			<Value ID="ToggleRecordMovie">Start/Stop Recording Movie</Value>
+			<Value ID="BeginTurboAudioAnalysis">Start audio analysis</Value>
+			<Value ID="FinishTurboAudioAnalysis">Verify and save audio profile</Value>
 
 			<Value ID="MaxSpeed">Toggle Maximum Speed</Value>
 			<Value ID="SaveStateSlot1">Save State - Slot 1</Value>

@@ -17,6 +17,10 @@ enum class TurboAudioResult : uint32_t
 	VerificationFailed,
 	SaveFailed,
 	NotRecording,
+	Extended,
+	LegacyCoverageRequired,
+	VerificationDataUnavailable,
+	VerificationHistoryFull,
 };
 
 enum class NesTurboAudioDriver : uint8_t
@@ -40,6 +44,7 @@ struct NesTurboAudioProfile
 	static constexpr size_t MaxCommands = 96;
 	static constexpr size_t MaxInputs = 256;
 	static constexpr size_t MaxDirectWrites = 256;
+	static constexpr size_t MaxEvidenceFiles = 128;
 
 	uint16_t ProgramStart = 0x8000;
 	uint16_t CallAddress = 0;
@@ -57,6 +62,10 @@ struct NesTurboAudioProfile
 	uint32_t VerifiedFrames = 0;
 	uint32_t VerifiedSegments = 0;
 	std::optional<InlineBlock> OutputBlock = {};
+	vector<string> Evidence = {};
+	bool ProtectLegacy = false;
+	bool EvidenceInvalid = false;
+	string FileHash = {};
 
 	bool Banked() const { return !Banks.empty() || Driver == NesTurboAudioDriver::DragonQuest4; }
 	bool ReplaysCommands() const { return Driver != NesTurboAudioDriver::Recorded; }
@@ -66,5 +75,5 @@ struct NesTurboAudioProfile
 	static TurboAudioResult Register(string filename);
 	static bool CanRecord(const RomData& rom);
 	static string ProgramImageHash(RomData& rom);
-	bool Save(const string& imageHash) const;
+	bool Save(const string& imageHash, const string* expectedFileHash = nullptr);
 };

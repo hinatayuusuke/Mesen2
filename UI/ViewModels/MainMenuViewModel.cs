@@ -754,19 +754,15 @@ namespace Mesen.ViewModels
 									LoadRomHelper.LoadRom(filename);
 								}
 							} else {
-								await ShowTurboAudioResult(wnd, result);
+								await MesenMsgBox.Show(wnd, "TurboAudio" + result, MessageBoxButtons.OK, MessageBoxIcon.Info);
 							}
 						}
 					},
-					new MainMenuAction() {
-						CustomText = ResourceHelper.GetMessage("TurboAudioStartRecording"),
-						IsEnabled = IsNesRunning,
-						OnClick = async () => await ShowTurboAudioResult(wnd, await Task.Run(EmuApi.BeginTurboAudioAnalysis))
+					new MainMenuAction(EmulatorShortcut.BeginTurboAudioAnalysis) {
+						CustomText = ResourceHelper.GetMessage("TurboAudioStartRecording")
 					},
-					new MainMenuAction() {
-						CustomText = ResourceHelper.GetMessage("TurboAudioFinishRecording"),
-						IsEnabled = IsNesRunning,
-						OnClick = async () => await ShowTurboAudioResult(wnd, await Task.Run(EmuApi.FinishTurboAudioAnalysis))
+					new MainMenuAction(EmulatorShortcut.FinishTurboAudioAnalysis) {
+						CustomText = ResourceHelper.GetMessage("TurboAudioFinishRecording")
 					},
 					new MainMenuAction() {
 						CustomText = ResourceHelper.GetMessage("TurboAudioCancelRecording"),
@@ -775,11 +771,6 @@ namespace Mesen.ViewModels
 					}
 				}
 			};
-		}
-
-		private static async Task ShowTurboAudioResult(MainWindow wnd, TurboAudioResult result)
-		{
-			await MesenMsgBox.Show(wnd, "TurboAudio" + result, MessageBoxButtons.OK, MessageBoxIcon.Info);
 		}
 
 		private void InitToolMenu(MainWindow wnd)

@@ -17,6 +17,7 @@ namespace Mesen.Utilities
 	public class ShortcutHandler
 	{
 		private MainWindow _mainWindow;
+		private bool _turboAudioOperationPending;
 
 		private List<uint> _speedValues = new List<uint> { 1, 3, 6, 12, 25, 50, 75, 100, 150, 200, 250, 300, 350, 400, 450, 500, 750, 1000, 2000, 4000 };
 
@@ -91,6 +92,8 @@ namespace Mesen.Utilities
 				case EmulatorShortcut.ToggleRecordVideo: ToggleRecordVideo(); break;
 				case EmulatorShortcut.ToggleRecordAudio: ToggleRecordAudio(); break;
 				case EmulatorShortcut.ToggleRecordMovie: ToggleRecordMovie(); break;
+				case EmulatorShortcut.BeginTurboAudioAnalysis: RunTurboAudioOperation(EmuApi.BeginTurboAudioAnalysis); break;
+				case EmulatorShortcut.FinishTurboAudioAnalysis: RunTurboAudioOperation(EmuApi.FinishTurboAudioAnalysis); break;
 
 				case EmulatorShortcut.TakeScreenshot: EmuApi.TakeScreenshot(); break;
 				
@@ -120,6 +123,21 @@ namespace Mesen.Utilities
 					}
 					MainWindowModel.RecentGames.Init(GameScreenMode.SaveState);
 					break;
+			}
+		}
+
+		private async void RunTurboAudioOperation(Func<TurboAudioResult> operation)
+		{
+			if(_turboAudioOperationPending) {
+				return;
+			}
+
+			_turboAudioOperationPending = true;
+			try {
+				TurboAudioResult result = await Task.Run(operation);
+				await MesenMsgBox.Show(_mainWindow, "TurboAudio" + result, MessageBoxButtons.OK, MessageBoxIcon.Info);
+			} finally {
+				_turboAudioOperationPending = false;
 			}
 		}
 

@@ -141,6 +141,9 @@ namespace Mesen.Config.Shortcuts
 		StartRecordHdPack,
 		StopRecordHdPack,
 
+		BeginTurboAudioAnalysis,
+		FinishTurboAudioAnalysis,
+
 		LastValidValue,
 		[Obsolete] LoadRandomGame,
 	}

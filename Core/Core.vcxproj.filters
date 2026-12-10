@@ -331,6 +331,9 @@
     <ClCompile Include="NES\NesTurboAudioAnalysis.cpp">
       <Filter>NES</Filter>
     </ClCompile>
+    <ClCompile Include="NES\NesTurboAudioAnalysisHistory.cpp">
+      <Filter>NES</Filter>
+    </ClCompile>
     <ClInclude Include="NES\NesTurboAudioAnalysis.h">
       <Filter>NES</Filter>
     </ClInclude>

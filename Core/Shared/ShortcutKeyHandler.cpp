@@ -157,6 +157,10 @@ bool ShortcutKeyHandler::IsShortcutAllowed(EmulatorShortcut shortcut, uint32_t s
 		case EmulatorShortcut::TakeScreenshot:
 			return isRunning;
 
+		case EmulatorShortcut::BeginTurboAudioAnalysis:
+		case EmulatorShortcut::FinishTurboAudioAnalysis:
+			return isRunning && _emu->GetConsoleType() == ConsoleType::Nes;
+
 		case EmulatorShortcut::ToggleCheats:
 			return !isNetplayClient && !isMovieActive;
 

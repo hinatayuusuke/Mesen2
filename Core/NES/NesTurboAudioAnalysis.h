@@ -1,6 +1,7 @@
 #pragma once
 #include "NES/NesTurboAudio.h"
 #include <bitset>
+#include <set>
 
 class NesTurboAudioAnalysis final : public INesAudioTrace
 {
@@ -9,9 +10,10 @@ public:
 	void BeginFrame();
 	void EndFrame();
 	void MarkDiscontinuity();
-	TurboAudioResult Finish(NesTurboAudioProfile& profile);
+	TurboAudioResult Finish(NesTurboAudioProfile& profile, const NesTurboAudioProfile* previous = nullptr);
 
 private:
+	class EvidenceBuffer;
 	using Routine = NesTurboAudioProfile::Routine;
 	using Ram = std::array<uint8_t, NesTurboAudioRam::RamSize>;
 	using RamAddresses = std::bitset<NesTurboAudioRam::RamSize>;
@@ -58,11 +60,21 @@ private:
 		vector<Call> Blocks;
 	};
 
+	struct Verification
+	{
+		vector<size_t> AddedFrames;
+		std::set<Routine> Commands;
+		RamAddresses Reads;
+		RamAddresses SharedWrites;
+	};
+
 	static constexpr uint32_t MinAudioFrames = 48;
 	static constexpr size_t MaxFrames = 2400;
 	static constexpr size_t MaxTraceBytes = 256 * 1024 * 1024;
 	static constexpr size_t MaxFrameAccesses = 32000;
 	static constexpr size_t MaxFrameCalls = 4096;
+	static constexpr size_t MaxHistoryFrames = 24000;
+	static constexpr size_t MaxHistoryBytes = 512 * 1024 * 1024;
 
 	NesConsole& _console;
 	string _imageHash;
@@ -97,9 +109,14 @@ private:
 	std::optional<Routine> FindUpdate() const;
 	std::optional<Routine> FindBufferedUpdate(NesTurboAudioProfile& profile) const;
 	vector<const Call*> SelectCalls(const Frame& frame, const NesTurboAudioProfile& profile) const;
-	vector<Routine> FindCommands(const RamAddresses& owned, const NesTurboAudioProfile& profile) const;
+	vector<Routine> FindCommands(const RamAddresses& owned, const NesTurboAudioProfile& profile, bool soundBankOnly) const;
 	void FindInputs(NesTurboAudioProfile& profile) const;
-	bool Verify(NesTurboAudioProfile& profile) const;
+	bool Verify(NesTurboAudioProfile& profile, size_t previousFrames, Verification& result) const;
+	TurboAudioResult LoadEvidence(const NesTurboAudioProfile& profile, vector<Frame>& history) const;
+	string SaveEvidence(const vector<size_t>& frames);
+	void SerializeEvidenceFrame(EvidenceBuffer& buffer, Frame& frame, bool newSegment) const;
+	bool ValidateEvidenceFrame(const Frame& frame, size_t prgSize) const;
+	static size_t TraceSize(const Frame& frame);
 
 	static void GetRamDependencies(const Frame& frame, const Call& call, RamAddresses& inputs,
 		RamAddresses& changed);

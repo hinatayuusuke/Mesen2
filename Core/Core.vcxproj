@@ -933,6 +933,7 @@
     <ClCompile Include="NES\NesSoundMixer.cpp" />
     <ClCompile Include="NES\NesTurboAudio.cpp" />
     <ClCompile Include="NES\NesTurboAudioAnalysis.cpp" />
+    <ClCompile Include="NES\NesTurboAudioAnalysisHistory.cpp" />
     <ClCompile Include="NES\NesTurboAudioProfile.cpp" />
     <ClCompile Include="Shared\CdReader.cpp" />
     <ClCompile Include="Shared\DebuggerRequest.cpp" />
