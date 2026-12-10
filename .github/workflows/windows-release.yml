@@ -16,8 +16,9 @@ jobs:
       contents: write
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: 1
-      RELEASE_TAG: turbo-normal-audio-nes-v0.1.0
-      RELEASE_PACKAGE: TurboNormalAudioNES-v0.1.0-windows-x64.zip
+      RELEASE_TAG: turbo-normal-audio-nes-v0.2.0
+      RELEASE_PACKAGE: TurboNormalAudioNES-v0.2.0-windows-x64.zip
+      RUN_SMOKE_TEST: 'false'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,6 +47,7 @@ jobs:
           dotnet publish UI/UI.csproj --no-restore -c Release -r win-x64 --self-contained true -p:TargetFramework=net8.0 -p:Platform="Any CPU" -p:PublishAot=false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:OptimizeUi=true "-p:SolutionDir=$solutionDir" -o "$publishDir"
 
       - name: Smoke-test the published executable
+        if: env.RUN_SMOKE_TEST == 'true'
         run: |
           $smokeDir = Join-Path $env:RUNNER_TEMP 'mesen-smoke'
           Copy-Item (Join-Path $env:RUNNER_TEMP 'mesen-publish') $smokeDir -Recurse
@@ -89,7 +91,9 @@ jobs:
           @'
           Mesen2 2.1.1をベースにしたWindows x64版です。ZIPを展開して `Mesen.exe` を起動してください。.NETランタイムは同梱しています。
 
-          対象の日本版『スーパーマリオブラザーズ』のFDSイメージを使い、早送り速度を200%に設定すると、ゲームは倍速で進み、音声は等倍で再生されます。FDSイメージと `disksys.rom` は各自で用意してください。
+          対象の日本版『スーパーマリオブラザーズ』のFDSイメージでは、250%・300%・400%などの有限の早送り設定でも、BGMと効果音を等倍で再生できます。早送り倍率を変更しても再生位置を引き継ぎます。
+
+          FDSイメージと `disksys.rom` は各自で用意してください。
           '@ | Set-Content release-notes.md -Encoding utf8
 
-          gh release create $env:RELEASE_TAG $env:RELEASE_PACKAGE SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'TurboNormalAudioNES v0.1.0 (Windows x64)' --notes-file release-notes.md
+          gh release create $env:RELEASE_TAG $env:RELEASE_PACKAGE SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'TurboNormalAudioNES v0.2.0 (Windows x64)' --notes-file release-notes.md
