@@ -36,10 +36,10 @@ private:
 	std::array<uint8_t, ProgramEnd - ProgramStart + 1> _program = {};
 	unique_ptr<NesConsole> _audioConsole;
 	std::array<uint8_t, RequestCount> _requests = {};
+	double _audioFrameProgress = 0.0;
+	uint32_t _frameSpeed = 0;
 	uint8_t _gameMode = 0;
-	bool _eligible = false;
 	bool _invalidProgram = false;
-	bool _waitingForSecondFrame = false;
 	bool _longAudioFrame = false;
 
 	bool StartAudio();

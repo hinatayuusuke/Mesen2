@@ -29,13 +29,15 @@ bool SmbFdsTurboAudio::Supports(RomData& romData)
 void SmbFdsTurboAudio::BeginFrame()
 {
 	Emulator* emu = _console.GetEmulator();
-	_eligible = _console.GetRegion() == ConsoleRegion::Ntsc &&
-		emu->GetSettings()->GetEmulationSpeed() == 200 &&
+	uint32_t speed = emu->GetSettings()->GetEmulationSpeed();
+	if(speed > 100 &&
+		_console.GetRegion() == ConsoleRegion::Ntsc &&
 		!emu->IsRunAheadFrame() &&
 		!emu->GetRewindManager()->IsRewinding() &&
 		!emu->GetSoundMixer()->IsRecording() &&
-		!emu->GetVideoRenderer()->IsRecording();
-	if(!_eligible) {
+		!emu->GetVideoRenderer()->IsRecording()) {
+		_frameSpeed = speed;
+	} else {
 		Reset();
 	}
 }
@@ -62,7 +64,7 @@ bool SmbFdsTurboAudio::StartAudio()
 
 void SmbFdsTurboAudio::CaptureSoundRequests()
 {
-	if(!_eligible || _invalidProgram) {
+	if(_frameSpeed == 0 || _invalidProgram) {
 		return;
 	}
 	NesMemoryManager* memory = _console.GetMemoryManager();
@@ -128,8 +130,15 @@ void SmbFdsTurboAudio::EndFrame()
 	if(!_audioConsole) {
 		return;
 	}
-	_waitingForSecondFrame = !_waitingForSecondFrame;
-	if(!_waitingForSecondFrame && !RenderAudioFrame()) {
+	// A game frame at 250% covers 0.4 audio frames. Keep the remainder across speed changes.
+	_audioFrameProgress += 100.0 / _frameSpeed;
+	constexpr double roundingTolerance = 1e-9;
+	if(_audioFrameProgress < 1.0 - roundingTolerance) {
+		return;
+	}
+
+	_audioFrameProgress -= 1.0;
+	if(!RenderAudioFrame()) {
 		Reset();
 		_invalidProgram = true;
 	}
@@ -142,10 +151,10 @@ void SmbFdsTurboAudio::Reset()
 		_console.GetEmulator()->GetSoundMixer()->StopAudio(true);
 	}
 	_requests.fill(0);
+	_audioFrameProgress = 0.0;
+	_frameSpeed = 0;
 	_gameMode = 0;
-	_eligible = false;
 	_invalidProgram = false;
-	_waitingForSecondFrame = false;
 	_longAudioFrame = false;
 }
 
