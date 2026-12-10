@@ -16,7 +16,7 @@
 
 NesCpu::NesCpu(NesConsole* console)
 {
-	_emu = console->GetEmulator();
+	_emu = console->IsAudioOnly() ? nullptr : console->GetEmulator();
 	_console = console;
 	_memoryManager = _console->GetMemoryManager();
 
@@ -167,7 +167,9 @@ void NesCpu::Reset(bool softReset, ConsoleRegion region)
 void NesCpu::Exec()
 {
 #ifndef DUMMYCPU
-	_emu->ProcessInstruction<CpuType::Nes>();
+	if(_emu) {
+		_emu->ProcessInstruction<CpuType::Nes>();
+	}
 #endif
 
 	uint8_t opCode = GetOPCode();
@@ -177,6 +179,14 @@ void NesCpu::Exec()
 	
 	if(_prevRunIrq || _prevNeedNmi) {
 		IRQ();
+	}
+}
+
+void NesCpu::RunIdleCycles(uint32_t cycles)
+{
+	for(uint32_t i = 0; i < cycles; i++) {
+		StartCpuCycle(true);
+		EndCpuCycle(true);
 	}
 }
 
@@ -203,7 +213,9 @@ void NesCpu::IRQ()
 		SetPC(MemoryReadWord(NesCpu::NMIVector));
 
 		#ifndef DUMMYCPU
-		_emu->ProcessInterrupt<CpuType::Nes>(originalPc, _state.PC, true);
+		if(_emu) {
+			_emu->ProcessInterrupt<CpuType::Nes>(originalPc, _state.PC, true);
+		}
 		#endif
 	} else {
 		Push((uint8_t)(PS() | PSFlags::Reserved));
@@ -212,7 +224,9 @@ void NesCpu::IRQ()
 		SetPC(MemoryReadWord(NesCpu::IRQVector));
 
 		#ifndef DUMMYCPU
-		_emu->ProcessInterrupt<CpuType::Nes>(originalPc, _state.PC, false);
+		if(_emu) {
+			_emu->ProcessInterrupt<CpuType::Nes>(originalPc, _state.PC, false);
+		}
 		#endif
 	}
 }
@@ -294,7 +308,9 @@ uint16_t NesCpu::FetchOperand()
 void NesCpu::EndCpuCycle(bool forRead)
 {
 	_masterClock += forRead ? (_endClockCount + 1) : (_endClockCount - 1);
-	_console->GetPpu()->Run(_masterClock - _ppuOffset);
+	if(auto* ppu = _console->GetPpu()) {
+		ppu->Run(_masterClock - _ppuOffset);
+	}
 
 	//"The internal signal goes high during φ1 of the cycle that follows the one where the edge is detected,
 	//and stays high until the NMI has been handled. "
@@ -318,7 +334,9 @@ void NesCpu::StartCpuCycle(bool forRead)
 {
 	_masterClock += forRead ? (_startClockCount - 1) : (_startClockCount + 1);
 	_state.CycleCount++;
-	_console->GetPpu()->Run(_masterClock - _ppuOffset);
+	if(auto* ppu = _console->GetPpu()) {
+		ppu->Run(_masterClock - _ppuOffset);
+	}
 	_console->ProcessCpuClock();
 }
 
@@ -578,7 +596,7 @@ void NesCpu::HLT()
 	_prevNeedNmi = false;
 
 #if !defined(DUMMYCPU)
-	if(!_hideCrashWarning) {
+	if(_emu && !_hideCrashWarning) {
 		_hideCrashWarning = true;
 
 		MessageManager::DisplayMessage("Error", "GameCrash", "Invalid OP code - CPU crashed.");

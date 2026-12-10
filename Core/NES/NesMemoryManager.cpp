@@ -2,6 +2,7 @@
 #include "NES/NesMemoryManager.h"
 #include "NES/BaseMapper.h"
 #include "NES/NesConsole.h"
+#include "NES/Mappers/FDS/SmbFdsTurboAudio.h"
 #include "Shared/CheatManager.h"
 #include "Shared/Emulator.h"
 #include "Shared/EmuSettings.h"
@@ -11,13 +12,15 @@
 NesMemoryManager::NesMemoryManager(NesConsole* console, BaseMapper* mapper)
 {
 	_console = console;
-	_emu = console->GetEmulator();
-	_cheatManager = _emu->GetCheatManager();
+	_emu = mapper ? console->GetEmulator() : nullptr;
+	_cheatManager = _emu ? _emu->GetCheatManager() : nullptr;
 	_mapper = mapper;
 
-	_internalRamSize = mapper->GetInternalRamSize();
-	_internalRam = new uint8_t[_internalRamSize];
-	_emu->RegisterMemory(MemoryType::NesInternalRam, _internalRam, _internalRamSize);
+	_internalRamSize = mapper ? mapper->GetInternalRamSize() : NesInternalRamSize;
+	_internalRam = new uint8_t[_internalRamSize]{};
+	if(_emu) {
+		_emu->RegisterMemory(MemoryType::NesInternalRam, _internalRam, _internalRamSize);
+	}
 	if(_internalRamSize == NesMemoryManager::NesInternalRamSize) {
 		_internalRamHandler.reset(new InternalRamHandler<0x7FF>());
 		((InternalRamHandler<0x7FF>*)_internalRamHandler.get())->SetInternalRam(_internalRam);
@@ -53,7 +56,9 @@ void NesMemoryManager::Reset(bool softReset)
 		_console->InitializeRam(_internalRam, _internalRamSize);
 	}
 
-	_mapper->Reset(softReset);
+	if(_mapper) {
+		_mapper->Reset(softReset);
+	}
 }
 
 void NesMemoryManager::InitializeMemoryHandlers(INesMemoryHandler** memoryHandlers, INesMemoryHandler* handler, vector<uint16_t> *addresses, bool allowOverride)
@@ -111,7 +116,7 @@ uint8_t* NesMemoryManager::GetInternalRam()
 uint8_t NesMemoryManager::DebugRead(uint16_t addr)
 {
 	uint8_t value = _ramReadHandlers[addr]->PeekRam(addr);
-	if(_cheatManager->HasCheats<CpuType::Nes>()) {
+	if(_cheatManager && _cheatManager->HasCheats<CpuType::Nes>()) {
 		_cheatManager->ApplyCheat<CpuType::Nes>(addr, value);
 	}
 	return value;
@@ -125,10 +130,15 @@ uint16_t NesMemoryManager::DebugReadWord(uint16_t addr)
 uint8_t NesMemoryManager::Read(uint16_t addr, MemoryOperationType operationType)
 {
 	uint8_t value = _ramReadHandlers[addr]->ReadRam(addr);
-	if(_cheatManager->HasCheats<CpuType::Nes>()) {
+	if(_cheatManager && _cheatManager->HasCheats<CpuType::Nes>()) {
 		_cheatManager->ApplyCheat<CpuType::Nes>(addr, value);
 	}
-	_emu->ProcessMemoryRead<CpuType::Nes>(addr, value, operationType);
+	if(_emu) {
+		_emu->ProcessMemoryRead<CpuType::Nes>(addr, value, operationType);
+		if(addr == SmbFdsTurboAudio::SoundCallAddress && operationType == MemoryOperationType::ExecOpCode && value == 0x20) {
+			_console->CaptureSmbFdsSoundRequests();
+		}
+	}
 
 	_openBusHandler.SetOpenBus(value, addr == 0x4015);
 
@@ -137,7 +147,7 @@ uint8_t NesMemoryManager::Read(uint16_t addr, MemoryOperationType operationType)
 
 void NesMemoryManager::Write(uint16_t addr, uint8_t value, MemoryOperationType operationType)
 {
-	if(_emu->ProcessMemoryWrite<CpuType::Nes>(addr, value, operationType)) {
+	if(!_emu || _emu->ProcessMemoryWrite<CpuType::Nes>(addr, value, operationType)) {
 		_ramWriteHandlers[addr]->WriteRam(addr, value);
 		_openBusHandler.SetOpenBus(value, false);
 	}

@@ -15,6 +15,8 @@ class NesControlManager;
 class BaseMapper;
 class EmuSettings;
 class NesSoundMixer;
+class SmbFdsTurboAudio;
+class INesMemoryHandler;
 class BaseVideoFilter;
 class BaseControlManager;
 class HdAudioDevice;
@@ -32,6 +34,8 @@ enum class GameSystem;
 class NesConsole final : public IConsole
 {
 private:
+	friend class SmbFdsTurboAudio;
+
 	Emulator* _emu = nullptr;
 
 	unique_ptr<NesConsole> _vsSubConsole;
@@ -44,12 +48,14 @@ private:
 	unique_ptr<BaseMapper> _mapper;
 	unique_ptr<NesControlManager> _controlManager;
 	unique_ptr<NesSoundMixer> _mixer;
+	unique_ptr<SmbFdsTurboAudio> _smbFdsTurboAudio;
 
 	safe_ptr<HdPackData> _hdData;
 	unique_ptr<HdAudioDevice> _hdAudioDevice;
 	unique_ptr<HdPackBuilder> _hdPackBuilder;
 
 	ConsoleRegion _region = ConsoleRegion::Auto;
+	bool _audioOnly = false;
 
 	bool _nextFrameOverclockDisabled = false;
 	
@@ -60,6 +66,7 @@ private:
 
 	void StartRecordingHdPack(HdPackBuilderOptions options);
 	void StopRecordingHdPack();
+	NesConsole(Emulator* emulator, INesMemoryHandler& audioProgram);
 
 public:
 	NesConsole(Emulator* emulator);
@@ -78,6 +85,9 @@ public:
 	NesConfig& GetNesConfig();
 
 	void ProcessCpuClock();
+	bool IsAudioOnly() const { return _audioOnly; }
+	bool UsesSmbFdsTurboAudio() const;
+	void CaptureSmbFdsSoundRequests();
 
 	Epsm* GetEpsm();
 

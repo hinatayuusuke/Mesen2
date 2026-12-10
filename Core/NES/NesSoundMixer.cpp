@@ -83,16 +83,26 @@ void NesSoundMixer::PlayAudioBuffer(uint32_t time)
 
 	_sampleCount += sampleCount;
 
-	if(_console->GetVsMainConsole()) {
-		//Keep samples in buffer if this is the VS dualsystem sub console - the main console will read them and play them
+	if(_console->GetVsMainConsole() || _console->IsAudioOnly()) {
+		//The main VS console or the audio-only frame scheduler consumes these samples.
 		return;
 	}
 
-	NesConfig& cfg = _console->GetNesConfig();
 	if(_console->GetVsSubConsole()) {
 		ProcessVsDualSystemAudio();
 	}
 
+	if(_console->UsesSmbFdsTurboAudio()) {
+		_sampleCount = 0;
+		UpdateRates(false);
+	} else {
+		PlayBufferedAudio();
+	}
+}
+
+void NesSoundMixer::PlayBufferedAudio()
+{
+	NesConfig& cfg = _console->GetNesConfig();
 	switch(cfg.StereoFilter) {
 		case StereoFilterType::None: break;
 		case StereoFilterType::Delay: _stereoDelay.ApplyFilter(_outputBuffer, _sampleCount, _sampleRate, cfg.StereoDelay); break;

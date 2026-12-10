@@ -24,6 +24,7 @@
 #include "NES/Mappers/VsSystem/VsControlManager.h"
 #include "NES/Mappers/NSF/NsfMapper.h"
 #include "NES/Mappers/FDS/Fds.h"
+#include "NES/Mappers/FDS/SmbFdsTurboAudio.h"
 #include "Shared/Emulator.h"
 #include "Shared/Audio/SoundMixer.h"
 #include "Shared/SaveStateManager.h"
@@ -41,6 +42,20 @@
 NesConsole::NesConsole(Emulator* emu)
 {
 	_emu = emu;
+}
+
+NesConsole::NesConsole(Emulator* emu, INesMemoryHandler& audioProgram) : NesConsole(emu)
+{
+	_audioOnly = true;
+	_region = ConsoleRegion::Ntsc;
+	_mixer.reset(new NesSoundMixer(this));
+	_memoryManager.reset(new NesMemoryManager(this, nullptr));
+	_cpu.reset(new NesCpu(this));
+	_apu.reset(new NesApu(this));
+	_memoryManager->RegisterIODevice(&audioProgram);
+	_memoryManager->RegisterIODevice(_apu.get());
+	_apu->SetRegion(_region);
+	_mixer->Reset();
 }
 
 NesConsole::~NesConsole()
@@ -63,6 +78,11 @@ NesConfig& NesConsole::GetNesConfig()
 
 void NesConsole::ProcessCpuClock() 
 {
+	if(_audioOnly) {
+		_apu->ProcessCpuClock();
+		return;
+	}
+
 	if(_mapper->HasCpuClockHook()) {
 		_mapper->ProcessCpuClock();
 	}
@@ -70,6 +90,18 @@ void NesConsole::ProcessCpuClock()
 	_apu->ProcessCpuClock();
 	if(_controlManager->HasPendingWrites()) {
 		_controlManager->ProcessWrites();
+	}
+}
+
+bool NesConsole::UsesSmbFdsTurboAudio() const
+{
+	return _smbFdsTurboAudio && _smbFdsTurboAudio->IsActive();
+}
+
+void NesConsole::CaptureSmbFdsSoundRequests()
+{
+	if(_smbFdsTurboAudio) {
+		_smbFdsTurboAudio->CaptureSoundRequests();
 	}
 }
 
@@ -95,6 +127,10 @@ bool NesConsole::IsVsMainConsole()
 
 void NesConsole::Serialize(Serializer& s)
 {
+	if(!s.IsSaving() && _smbFdsTurboAudio) {
+		_smbFdsTurboAudio->Reset();
+	}
+
 	SV(_cpu);
 	SV(_ppu);
 	SV(_memoryManager);
@@ -124,6 +160,10 @@ void NesConsole::Serialize(Serializer& s)
 
 void NesConsole::Reset()
 {
+	if(_smbFdsTurboAudio) {
+		_smbFdsTurboAudio->Reset();
+	}
+
 	_memoryManager->Reset(true);
 	
 	_ppu->Reset(true);
@@ -209,6 +249,10 @@ LoadRomResult NesConsole::LoadRom(VirtualFile& romFile)
 		_controlManager->Reset(false);
 		_cpu->Reset(false, _region);
 		_mapper->OnAfterResetPowerOn();
+
+		if(!_hdAudioDevice && SmbFdsTurboAudio::Supports(romData)) {
+			_smbFdsTurboAudio.reset(new SmbFdsTurboAudio(*this));
+		}
 	}
     return result;
 }
@@ -268,6 +312,10 @@ void NesConsole::RunFrame()
 {
 	UpdateRegion();
 
+	if(_smbFdsTurboAudio) {
+		_smbFdsTurboAudio->BeginFrame();
+	}
+
 	uint32_t frame = _ppu->GetFrameCount();
 
 	if(_nextFrameOverclockDisabled) {
@@ -285,6 +333,10 @@ void NesConsole::RunFrame()
 	}
 
 	_apu->EndFrame();
+
+	if(_smbFdsTurboAudio) {
+		_smbFdsTurboAudio->EndFrame();
+	}
 
 	if(!_nextFrameOverclockDisabled) {
 		//Re-update timings to allow overclocking

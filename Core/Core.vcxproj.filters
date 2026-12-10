@@ -1267,6 +1267,12 @@
     <ClInclude Include="NES\Mappers\FDS\FdsInputButtons.h">
       <Filter>NES\Mappers\FDS</Filter>
     </ClInclude>
+    <ClCompile Include="NES\Mappers\FDS\SmbFdsTurboAudio.cpp">
+      <Filter>NES\Mappers\FDS</Filter>
+    </ClCompile>
+    <ClInclude Include="NES\Mappers\FDS\SmbFdsTurboAudio.h">
+      <Filter>NES\Mappers\FDS</Filter>
+    </ClInclude>
     <ClInclude Include="NES\Mappers\FDS\ModChannel.h">
       <Filter>NES\Mappers\FDS</Filter>
     </ClInclude>

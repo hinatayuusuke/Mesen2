@@ -825,6 +825,7 @@ public:
 
 	void Reset(bool softReset, ConsoleRegion region);
 	void Exec();
+	void RunIdleCycles(uint32_t cycles);
 
 	NesCpuState& GetState()
 	{ 
