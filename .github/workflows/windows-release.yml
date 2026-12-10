@@ -57,7 +57,7 @@ jobs:
           ([byte[]](0x78, 0xD8, 0x4C, 0x02, 0x80)).CopyTo($rom, 16)
           ([byte[]](0, 0x80, 0, 0x80, 0, 0x80)).CopyTo($rom, 16 + 16384 - 6)
           [IO.File]::WriteAllBytes((Join-Path $smokeDir 'smoke.nes'), $rom)
-          Set-Content (Join-Path $smokeDir 'smoke.lua') 'emu.addEventCallback(function() emu.exit(0) end, emu.eventType.endFrame)'
+          Set-Content (Join-Path $smokeDir 'smoke.lua') 'emu.addEventCallback(function() emu.stop(0) end, emu.eventType.endFrame)'
 
           $process = Start-Process (Join-Path $smokeDir 'Mesen.exe') -WorkingDirectory $smokeDir -ArgumentList '--testRunner','--timeout=10','smoke.lua','smoke.nes' -PassThru
           if (-not $process.WaitForExit(30000)) {
