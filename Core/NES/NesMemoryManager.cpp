@@ -134,8 +134,8 @@ uint8_t NesMemoryManager::Read(uint16_t addr, MemoryOperationType operationType)
 	}
 	if(_emu) {
 		_emu->ProcessMemoryRead<CpuType::Nes>(addr, value, operationType);
-		if(operationType == MemoryOperationType::ExecOpCode && value == 0x20) {
-			_console->CaptureTurboSoundRequests(addr);
+		if(operationType == MemoryOperationType::ExecOpCode && _console->HasTurboAudioProfile()) {
+			_console->ObserveTurboAudioInstruction(addr, value);
 		}
 	}
 

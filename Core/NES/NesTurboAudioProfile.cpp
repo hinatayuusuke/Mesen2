@@ -21,23 +21,24 @@ namespace
 	std::optional<NesTurboAudioProfile> Builtin(const RomData& rom, const string& imageHash)
 	{
 		if(rom.Info.Format == RomFormat::iNes && imageHash == "EA343F4E445A9050D4B4FBAC2C77D0693B1D0922") {
-			return NesTurboAudioProfile{ 0x8000, 0x80E4, 0xF2D0, SmbPrgHash, true, {}, {} };
+			return NesTurboAudioProfile{ 0x8000, 0x80E4, 0xF2D0, SmbPrgHash, true, {}, {}, 0, {} };
 		}
 		if(rom.Info.Format == RomFormat::Fds && imageHash == "383AD8E3890A95DE9595F0A6087648F51177DA13") {
-			return NesTurboAudioProfile{ 0x6000, 0x60EA, 0xD2D0, SmbFdsPrgHash, true, {}, {} };
+			return NesTurboAudioProfile{ 0x6000, 0x60EA, 0xD2D0, SmbFdsPrgHash, true, {}, {}, 0, {} };
 		}
 		return {};
 	}
 
-	bool ReadAddresses(istream& in, vector<uint16_t>& addresses)
+	bool ReadAddresses(istream& in, vector<uint16_t>& addresses, bool banked)
 	{
 		size_t count;
-		if(!(in >> count) || count > 0x700) {
+		if(!(in >> count) || count > (banked ? 0x2700 : 0x700)) {
 			return false;
 		}
 		uint32_t address;
 		for(size_t i = 0; i < count; i++) {
-			if(!(in >> address) || address >= 0x800 || (address >= 0x100 && address < 0x200) ||
+			if(!(in >> address) || (address >= 0x800 && (!banked || address < 0x6000 || address >= 0x8000)) ||
+				(address >= 0x100 && address < 0x200) ||
 				(!addresses.empty() && address <= addresses.back())) {
 				return false;
 			}
@@ -45,21 +46,48 @@ namespace
 		}
 		return true;
 	}
+
+	bool ReadBanks(istream& in, NesTurboAudioProfile& profile, size_t prgSize)
+	{
+		size_t count;
+		if(!(in >> profile.EntryOffset >> count) || count == 0 || count > NesTurboAudioProfile::MaxBankConfigurations) {
+			return false;
+		}
+		for(size_t i = 0; i < count; i++) {
+			NesTurboAudioProfile::PrgBanks banks;
+			if(!(in >> banks[0] >> banks[1]) || banks[0] >= prgSize || banks[1] >= prgSize ||
+				(banks[0] & 0x3FFF) || (banks[1] & 0x3FFF) ||
+				banks[profile.Entry >= 0xC000] + (profile.Entry & 0x3FFF) != profile.EntryOffset ||
+				(!profile.Banks.empty() && banks <= profile.Banks.back())) {
+				return false;
+			}
+			profile.Banks.push_back(banks);
+		}
+		return true;
+	}
 }
 
 bool NesTurboAudioProfile::CanRecord(const RomData& rom)
 {
-	return rom.Info.Format == RomFormat::iNes && rom.Info.MapperID == 0 &&
-		(rom.PrgRom.size() == 0x4000 || rom.PrgRom.size() == 0x8000);
+	if(rom.Info.Format != RomFormat::iNes || rom.Info.HasEpsm) {
+		return false;
+	}
+	size_t size = rom.PrgRom.size();
+	if(rom.Info.MapperID == 1) {
+		return size >= 0x4000 && size <= 0x80000 && size % 0x4000 == 0 &&
+			std::max(0, rom.SaveRamSize) + std::max(0, rom.WorkRamSize) <= 0x2000;
+	}
+	return rom.Info.MapperID == 0 && (size == 0x4000 || size == 0x8000);
 }
 
-string NesTurboAudioProfile::FixedProgramHash(const RomData& rom)
+string NesTurboAudioProfile::ProgramImageHash(RomData& rom)
 {
-	vector<uint8_t> program = rom.PrgRom;
-	if(program.size() == 0x4000) {
-		program.insert(program.end(), rom.PrgRom.begin(), rom.PrgRom.end());
+	if(rom.Info.MapperID == 0 && rom.PrgRom.size() == 0x4000) {
+		vector<uint8_t> mirrored = rom.PrgRom;
+		mirrored.insert(mirrored.end(), rom.PrgRom.begin(), rom.PrgRom.end());
+		return SHA1::GetHash(mirrored);
 	}
-	return SHA1::GetHash(program);
+	return SHA1::GetHash(rom.PrgRom);
 }
 
 std::optional<NesTurboAudioProfile> NesTurboAudioProfile::Find(RomData& rom)
@@ -76,7 +104,8 @@ std::optional<NesTurboAudioProfile> NesTurboAudioProfile::Find(RomData& rom)
 	}
 	std::filesystem::path path = ProfilePath(imageHash);
 	std::error_code error;
-	if(std::filesystem::file_size(path, error) > 32768 || error) {
+	bool banked = rom.Info.MapperID == 1;
+	if(std::filesystem::file_size(path, error) > (banked ? 131072 : 32768) || error) {
 		return {};
 	}
 	std::ifstream in(path);
@@ -84,14 +113,19 @@ std::optional<NesTurboAudioProfile> NesTurboAudioProfile::Find(RomData& rom)
 	NesTurboAudioProfile profile;
 	uint32_t address, entry, smb;
 	if(!(in >> header >> address >> entry >> smb >> profile.ProgramHash) ||
-		header != "MesenTurboAudio1" || (address != 0 && (address < 0x8000 || address > 0xFFFC)) ||
-		entry < 0x8000 || entry > 0xFFFF || smb > 1 || profile.ProgramHash != FixedProgramHash(rom) ||
-		!ReadAddresses(in, profile.Inputs) || !ReadAddresses(in, profile.Queues)) {
+		header != (banked ? "MesenTurboAudio2" : "MesenTurboAudio1") ||
+		(address != 0 && (address < 0x8000 || address > 0xFFFC)) ||
+		entry < 0x8000 || entry > 0xFFFF || smb > 1 || (banked && smb != 0) ||
+		profile.ProgramHash != ProgramImageHash(rom) ||
+		!ReadAddresses(in, profile.Inputs, banked) || !ReadAddresses(in, profile.Queues, banked)) {
 		return {};
 	}
 	profile.CallAddress = static_cast<uint16_t>(address);
 	profile.Entry = static_cast<uint16_t>(entry);
 	profile.Smb = smb != 0;
+	if(banked && !ReadBanks(in, profile, rom.PrgRom.size())) {
+		return {};
+	}
 	if(profile.Smb && (profile.ProgramHash != SmbPrgHash || address != 0x80E4 || entry != 0xF2D0)) {
 		return {};
 	}
@@ -116,8 +150,8 @@ TurboAudioResult NesTurboAudioProfile::Register(string filename)
 	if(!CanRecord(rom)) {
 		return TurboAudioResult::Unsupported;
 	}
-	if(FixedProgramHash(rom) == SmbPrgHash) {
-		NesTurboAudioProfile profile{ 0x8000, 0x80E4, 0xF2D0, SmbPrgHash, true, {}, {} };
+	if(rom.Info.MapperID == 0 && ProgramImageHash(rom) == SmbPrgHash) {
+		NesTurboAudioProfile profile{ 0x8000, 0x80E4, 0xF2D0, SmbPrgHash, true, {}, {}, 0, {} };
 		return profile.Save(SHA1::GetHash(rom.RawData)) ? TurboAudioResult::Registered : TurboAudioResult::SaveFailed;
 	}
 	return TurboAudioResult::NeedsRecording;
@@ -135,13 +169,20 @@ bool NesTurboAudioProfile::Save(const string& imageHash) const
 		return false;
 	}
 	std::ofstream out(temp, std::ios::trunc);
-	out << "MesenTurboAudio1\n" << CallAddress << ' ' << Entry << ' ' << Smb << ' ' << ProgramHash << '\n';
+	out << (Banked() ? "MesenTurboAudio2\n" : "MesenTurboAudio1\n")
+		<< CallAddress << ' ' << Entry << ' ' << Smb << ' ' << ProgramHash << '\n';
 	for(const vector<uint16_t>* addresses : { &Inputs, &Queues }) {
 		out << addresses->size();
 		for(uint16_t address : *addresses) {
 			out << ' ' << address;
 		}
 		out << '\n';
+	}
+	if(Banked()) {
+		out << EntryOffset << ' ' << Banks.size() << '\n';
+		for(const auto& banks : Banks) {
+			out << banks[0] << ' ' << banks[1] << '\n';
+		}
 	}
 	out.close();
 	if(out) {

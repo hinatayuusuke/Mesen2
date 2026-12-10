@@ -1,6 +1,7 @@
 #pragma once
 #include "pch.h"
 #include <optional>
+#include <array>
 
 struct RomData;
 
@@ -20,6 +21,9 @@ enum class TurboAudioResult : uint32_t
 
 struct NesTurboAudioProfile
 {
+	using PrgBanks = std::array<uint32_t, 2>;
+	static constexpr size_t MaxBankConfigurations = 64;
+
 	uint16_t ProgramStart = 0x8000;
 	uint16_t CallAddress = 0;
 	uint16_t Entry = 0;
@@ -27,10 +31,14 @@ struct NesTurboAudioProfile
 	bool Smb = false;
 	vector<uint16_t> Inputs;
 	vector<uint16_t> Queues;
+	uint32_t EntryOffset = 0;
+	vector<PrgBanks> Banks;
+
+	bool Banked() const { return !Banks.empty(); }
 
 	static std::optional<NesTurboAudioProfile> Find(RomData& rom);
 	static TurboAudioResult Register(string filename);
 	static bool CanRecord(const RomData& rom);
-	static string FixedProgramHash(const RomData& rom);
+	static string ProgramImageHash(RomData& rom);
 	bool Save(const string& imageHash) const;
 };

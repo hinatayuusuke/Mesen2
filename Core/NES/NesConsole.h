@@ -92,7 +92,8 @@ public:
 	void ProcessCpuClock();
 	bool IsAudioOnly() const { return _audioOnly; }
 	bool UsesNesTurboAudio() const;
-	void CaptureTurboSoundRequests(uint16_t address);
+	void ObserveTurboAudioInstruction(uint16_t address, uint8_t opcode);
+	bool HasTurboAudioProfile() const { return _turboAudio != nullptr; }
 	void ObserveTurboAudioWrite(uint16_t address, uint8_t value);
 	TurboAudioResult BeginTurboAudioAnalysis();
 	TurboAudioResult FinishTurboAudioAnalysis();

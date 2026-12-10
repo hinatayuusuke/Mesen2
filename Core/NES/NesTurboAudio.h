@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include "NES/Mappers/Nintendo/MMC1.h"
 #include "NES/NesMemoryManager.h"
 #include "NES/NesTurboAudioProfile.h"
 
@@ -8,9 +9,22 @@ struct RomData;
 
 struct NesTurboAudioFrame
 {
-	std::array<uint8_t, 0x800> Ram;
+	static constexpr size_t InternalRamSize = 0x800;
+	static constexpr size_t CartRamSize = 0x2000;
+	static constexpr size_t RamSize = InternalRamSize + CartRamSize;
+
+	static size_t InputIndex(uint16_t address)
+	{
+		return address < 0x2000 ? (address & 0x7FF) : InternalRamSize + address - 0x6000;
+	}
+
+	std::array<uint8_t, RamSize> Ram;
 	NesCpuState Cpu;
+	MMC1::AudioState Mapper;
+	NesTurboAudioProfile::PrgBanks Banks;
 	vector<uint32_t> Writes;
+	vector<uint32_t> ExternalApuWrites;
+	size_t ApuWritesBeforeCall = 0;
 };
 
 class NesTurboAudio final : private INesMemoryHandler, private INesAudioTrace
@@ -22,9 +36,11 @@ public:
 	static bool Verify(NesConsole& console, const NesTurboAudioProfile& profile, const vector<NesTurboAudioFrame>& frames);
 	static bool IsApuWrite(uint16_t address);
 	static bool IsApuDummyRead(uint16_t address, MemoryOperationType operation);
+	static MMC1* GetMmc1(NesConsole& console);
+	static NesTurboAudioProfile::PrgBanks GetPrgBanks(MMC1& mapper);
 	bool IsActive() const { return _audioConsole != nullptr; }
 	void BeginFrame();
-	void CaptureSoundRequests(uint16_t address);
+	void ObserveSourceInstruction(uint16_t address, uint8_t opcode);
 	void ObserveSourceWrite(uint16_t address, uint8_t value);
 	void EndFrame();
 	void Reset();
@@ -36,7 +52,6 @@ private:
 	static constexpr uint16_t CallReturnAddress = CallStubAddress + 3;
 	static constexpr uint16_t ModeAddress = 0x0770;
 	static constexpr uint16_t RequestsAddress = 0x00FA;
-	static constexpr uint32_t InternalRamSize = 0x800;
 
 	enum Request : size_t { Pause, AreaMusic, EventMusic, Noise, Square2, Square1, RequestCount };
 
@@ -44,6 +59,7 @@ private:
 	NesTurboAudioProfile _profile;
 	std::array<uint8_t, ProgramSize> _program = {};
 	unique_ptr<NesConsole> _audioConsole;
+	unique_ptr<MMC1> _audioMapper;
 	std::array<uint8_t, RequestCount> _requests = {};
 	double _audioFrameProgress = 0.0;
 	uint32_t _frameSpeed = 0;
@@ -53,18 +69,27 @@ private:
 	bool _capturedRequest = false;
 	bool _unsupportedAccess = false;
 	bool _verifying = false;
+	bool _sourceRoutineActive = false;
 	unsigned _sourceCallsInFrame = 0;
+	uint16_t _sourceReturnAddress = 0;
 	NesCpuState _sourceCpu;
-	std::array<uint8_t, InternalRamSize> _inputs = {};
+	MMC1::AudioState _sourceMapperState = {};
+	NesTurboAudioProfile::PrgBanks _sourceBanks = {};
+	std::array<uint8_t, NesTurboAudioFrame::RamSize> _inputs = {};
 	vector<uint32_t> _observedWrites;
+	vector<uint32_t> _externalApuWrites;
+	size_t _apuWritesBeforeCall = 0;
 
 	NesTurboAudio(NesConsole& console, const NesTurboAudioProfile& profile);
 	bool StartAudio(bool forPlayback);
+	void CaptureSoundRequests(uint16_t address);
 	bool RenderAudioFrame();
 	bool RunSoundRoutine();
+	bool CopyInputs(const std::array<uint8_t, NesTurboAudioFrame::RamSize>& ram);
+	void ApplyExternalApuWrites(size_t start, size_t end);
 	void OnRead(uint16_t address, uint8_t value, MemoryOperationType operation) override;
 	void OnWrite(uint16_t address, uint8_t value) override;
 	void GetMemoryRanges(MemoryRanges& ranges) override;
 	uint8_t ReadRam(uint16_t address) override;
-	void WriteRam(uint16_t address, uint8_t value) override {}
+	void WriteRam(uint16_t address, uint8_t value) override;
 };
