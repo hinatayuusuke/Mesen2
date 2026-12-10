@@ -30,6 +30,7 @@ private:
 	struct Call
 	{
 		Routine Entry;
+		Routine Stop = {};
 		uint16_t Cycle;
 		uint16_t EndCycle = 0;
 		uint32_t BeginAccess;
@@ -54,6 +55,7 @@ private:
 		NesTurboAudio::Channels Channels = {};
 		vector<Access> Accesses;
 		vector<Call> Calls;
+		vector<Call> Blocks;
 	};
 
 	static constexpr uint32_t MinAudioFrames = 48;
@@ -72,6 +74,7 @@ private:
 	vector<Frame> _frames;
 	Frame _frame;
 	vector<size_t> _stack;
+	std::optional<Call> _inlineStart;
 	size_t _traceBytes = 0;
 	uint32_t _unsupported = 0;
 	uint32_t _apuWrites = 0;
@@ -86,10 +89,13 @@ private:
 	void OnRead(uint16_t address, uint8_t value, MemoryOperationType operation) override;
 	void OnWrite(uint16_t address, uint8_t value) override;
 	void ObserveInstruction(uint16_t address, uint8_t opcode);
-	void CloseCall(Call& call);
+	void CloseCall(Call& call, bool cleanExit);
+	Call StartCall(Routine entry, const NesCpuState& cpu);
+	void ObserveLoopExit(uint16_t address, const NesCpuState& cpu);
 	void Record(AccessType type, uint16_t address, uint8_t value = 0, uint8_t previous = 0, uint32_t prgOffset = UINT32_MAX);
 	bool IsMappedRam(uint16_t address) const;
 	std::optional<Routine> FindUpdate() const;
+	std::optional<Routine> FindBufferedUpdate(NesTurboAudioProfile& profile) const;
 	vector<const Call*> SelectCalls(const Frame& frame, const NesTurboAudioProfile& profile) const;
 	vector<Routine> FindCommands(const RamAddresses& owned, const NesTurboAudioProfile& profile) const;
 	void FindInputs(NesTurboAudioProfile& profile) const;

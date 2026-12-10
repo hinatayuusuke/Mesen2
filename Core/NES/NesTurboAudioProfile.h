@@ -31,6 +31,11 @@ struct NesTurboAudioProfile
 {
 	using PrgBanks = std::array<uint32_t, 2>;
 	using Routine = std::pair<uint16_t, uint32_t>;
+	struct InlineBlock
+	{
+		Routine Start;
+		Routine End;
+	};
 	static constexpr size_t MaxBankConfigurations = 64;
 	static constexpr size_t MaxCommands = 96;
 	static constexpr size_t MaxInputs = 256;
@@ -51,6 +56,7 @@ struct NesTurboAudioProfile
 	vector<uint16_t> SharedRam = {};
 	uint32_t VerifiedFrames = 0;
 	uint32_t VerifiedSegments = 0;
+	std::optional<InlineBlock> OutputBlock = {};
 
 	bool Banked() const { return !Banks.empty() || Driver == NesTurboAudioDriver::DragonQuest4; }
 	bool ReplaysCommands() const { return Driver != NesTurboAudioDriver::Recorded; }

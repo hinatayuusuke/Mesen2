@@ -210,12 +210,14 @@ bool NesTurboAudio::IsDriverEntry(uint16_t address) const
 			return false;
 		}
 		auto command = std::lower_bound(_profile.Commands.begin(), _profile.Commands.end(), NesTurboAudioProfile::Routine{ address, 0 });
-		if(address != _profile.Entry && (command == _profile.Commands.end() || command->first != address)) {
+		bool blockStart = _profile.OutputBlock && address == _profile.OutputBlock->Start.first;
+		if(address != _profile.Entry && !blockStart && (command == _profile.Commands.end() || command->first != address)) {
 			return false;
 		}
 		int32_t offset = _console.GetMapper()->GetAbsoluteAddress(address).Address;
 		NesTurboAudioProfile::Routine routine{ address, static_cast<uint32_t>(offset) };
 		return offset >= 0 && ((address == _profile.Entry && routine.second == _profile.EntryOffset) ||
+			(blockStart && routine == _profile.OutputBlock->Start) ||
 			std::binary_search(_profile.Commands.begin(), _profile.Commands.end(), routine));
 	}
 	if(address == _profile.Entry) {
@@ -252,7 +254,19 @@ bool NesTurboAudio::QueueDriverEvent(const DriverEvent& event)
 void NesTurboAudio::CaptureDriverCall(uint16_t address)
 {
 	const NesCpuState& cpu = _console.GetCpu()->GetState();
-	if(_insideDriverCall && cpu.SP > _driverStackPointer) {
+	if(_insideDriverCall && _sourceBlockStop.first) {
+		if(cpu.SP > _driverStackPointer || cpu.CycleCount - _sourceBlockStartCycle > MaxRoutineCycles ||
+			(address == _sourceBlockStop.first && cpu.SP == _driverStackPointer &&
+				_console.GetMapper()->GetAbsoluteAddress(address).Address != static_cast<int32_t>(_sourceBlockStop.second))) {
+			Reset();
+			_invalidProgram = true;
+			return;
+		}
+		if(address == _sourceBlockStop.first && cpu.SP == _driverStackPointer) {
+			_insideDriverCall = false;
+			_sourceBlockStop = {};
+		}
+	} else if(_insideDriverCall && cpu.SP > _driverStackPointer) {
 		_insideDriverCall = false;
 	}
 	if(_insideDriverCall || (_profile.Analyzed() && cpu.SP > 0xFD) || !IsDriverEntry(address)) {
@@ -262,6 +276,11 @@ void NesTurboAudio::CaptureDriverCall(uint16_t address)
 	DriverEvent event{ address };
 	event.Periodic = address == _profile.Entry && (!_profile.Analyzed() ||
 		_console.GetMapper()->GetAbsoluteAddress(address).Address == static_cast<int32_t>(_profile.EntryOffset));
+	if(_profile.OutputBlock && address == _profile.OutputBlock->Start.first &&
+		_console.GetMapper()->GetAbsoluteAddress(address).Address == static_cast<int32_t>(_profile.OutputBlock->Start.second)) {
+		event.Stop = _profile.OutputBlock->End;
+		event.Periodic = true;
+	}
 	MMC1* mapper = _profile.Banked() ? GetMmc1(_console) : nullptr;
 	if(_profile.Banked()) {
 		// Every entry is in DQ4's verified sound bank. The lower window is
@@ -285,8 +304,10 @@ void NesTurboAudio::CaptureDriverCall(uint16_t address)
 	}
 
 	event.Cpu = cpu;
-	// This hook runs at the target. The replay's synthetic JSR will push its own return address.
-	event.Cpu.SP += 2;
+	// The synthetic JSR adds a return address only for subroutine entries.
+	if(!event.Stop.first) {
+		event.Cpu.SP += 2;
+	}
 	const uint8_t* ram = _console.GetMemoryManager()->GetInternalRam();
 	const uint8_t* cart = mapper ? mapper->GetAudioWorkRam() : nullptr;
 	for(uint16_t input : _profile.Inputs) {
@@ -300,6 +321,10 @@ void NesTurboAudio::CaptureDriverCall(uint16_t address)
 	if(QueueDriverEvent(event)) {
 		_insideDriverCall = true;
 		_driverStackPointer = cpu.SP;
+		_sourceBlockStop = event.Stop;
+		if(event.Stop.first) {
+			_sourceBlockStartCycle = cpu.CycleCount;
+		}
 	}
 }
 
@@ -497,11 +522,19 @@ bool NesTurboAudio::RenderDriverFrame()
 	// Several game frames can share an audio frame. Keep each command in order,
 	// while advancing the driver's periodic music and sound effects once.
 	auto update = std::find_if(_driverEvents.rbegin(), _driverEvents.rend(), [](const DriverEvent& event) {
-		return event.Periodic;
+		return event.Periodic && !event.Stop.first;
 	});
 	const DriverEvent* lastUpdate = update == _driverEvents.rend() ? nullptr : &*update;
+	const DriverEvent* lastOutput = nullptr;
+	if(_profile.OutputBlock) {
+		// Use the output block before the chosen update. It consumes the
+		// previous audio frame's buffer before the update prepares the next.
+		auto output = std::find_if(update == _driverEvents.rend() ? _driverEvents.rbegin() : std::next(update),
+			_driverEvents.rend(), [](const DriverEvent& event) { return event.Stop.first != 0; });
+		lastOutput = output == _driverEvents.rend() ? nullptr : &*output;
+	}
 	for(const DriverEvent& event : _driverEvents) {
-		if(event.Periodic && &event != lastUpdate) {
+		if(event.Periodic && &event != lastUpdate && &event != lastOutput) {
 			continue;
 		}
 		if(!ExecuteDriverEvent(event) || cpu->GetCycleCount() - startCycle > 29780) {
@@ -548,15 +581,15 @@ bool NesTurboAudio::ExecuteDriverEvent(const DriverEvent& event)
 			return false;
 		}
 	}
-	return ExecuteDriverCall(event.Address, event.Cpu);
+	return ExecuteDriverCall(event.Address, event.Cpu, event.Stop);
 }
 
-bool NesTurboAudio::ExecuteDriverCall(uint16_t entry, const NesCpuState& sourceCpu)
+bool NesTurboAudio::ExecuteDriverCall(uint16_t entry, const NesCpuState& sourceCpu, NesTurboAudioProfile::Routine stop)
 {
 	NesCpu* cpu = _audioConsole->GetCpu();
 	NesCpuState& state = cpu->GetState();
 	_callTarget = entry;
-	state.PC = CallStubAddress;
+	state.PC = stop.first ? entry : CallStubAddress;
 	state.SP = 0xFF;
 	if(!_profile.Smb) {
 		state.A = sourceCpu.A;
@@ -567,12 +600,14 @@ bool NesTurboAudio::ExecuteDriverCall(uint16_t entry, const NesCpuState& sourceC
 	}
 	_unsupportedAccess = false;
 	uint64_t startCycle = cpu->GetCycleCount();
-	constexpr uint32_t soundRoutineCycleLimit = 10000;
 	const uint32_t programEnd = _profile.ProgramStart + ProgramSize;
-	while(cpu->GetPC() != CallReturnAddress) {
+	const uint16_t returnAddress = stop.first ? stop.first : CallReturnAddress;
+	while(cpu->GetPC() != returnAddress || (stop.first && state.SP != sourceCpu.SP)) {
 		uint16_t pc = cpu->GetPC();
-		if((pc != CallStubAddress && (pc < (_profile.Smb ? _profile.Entry : _profile.ProgramStart) || pc >= programEnd)) ||
-			cpu->GetCycleCount() - startCycle >= soundRoutineCycleLimit) {
+		if((pc != CallStubAddress || stop.first) && (pc < (_profile.Smb ? _profile.Entry : _profile.ProgramStart) || pc >= programEnd)) {
+			return false;
+		}
+		if(cpu->GetCycleCount() - startCycle >= MaxRoutineCycles) {
 			return false;
 		}
 		cpu->Exec();
@@ -580,7 +615,8 @@ bool NesTurboAudio::ExecuteDriverCall(uint16_t entry, const NesCpuState& sourceC
 			return false;
 		}
 	}
-	return true;
+	return !stop.first || !_audioMapper ||
+		_audioMapper->GetAbsoluteAddress(stop.first).Address == static_cast<int32_t>(stop.second);
 }
 
 void NesTurboAudio::FinishAudioFrame(uint32_t usedCycles)
@@ -640,6 +676,7 @@ void NesTurboAudio::Reset()
 	_apuWritesBeforeCall = 0;
 	_driverEvents.clear();
 	_insideDriverCall = false;
+	_sourceBlockStop = {};
 	_capturedRequest = false;
 	_sourceRoutineActive = false;
 	_audioFrameProgress = 0.0;

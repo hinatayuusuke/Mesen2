@@ -43,6 +43,7 @@ private:
 	friend class NesConsole;
 	friend class NesTurboAudioAnalysis;
 	static constexpr uint32_t ProgramSize = 0x8000;
+	static constexpr uint32_t MaxRoutineCycles = 10000;
 	static constexpr uint16_t CallStubAddress = 0x5000;
 	static constexpr uint16_t CallReturnAddress = CallStubAddress + 3;
 	static constexpr uint16_t ModeAddress = 0x0770;
@@ -59,6 +60,7 @@ private:
 		MMC1::AudioState Mapper = {};
 		NesTurboAudioProfile::PrgBanks Banks = {};
 		vector<uint8_t> Inputs = {};
+		NesTurboAudioProfile::Routine Stop = {};
 	};
 
 	struct TimedWrite
@@ -103,6 +105,8 @@ private:
 	uint16_t _sourceInstruction = 0;
 	uint8_t _driverStackPointer = 0;
 	bool _insideDriverCall = false;
+	NesTurboAudioProfile::Routine _sourceBlockStop = {};
+	uint64_t _sourceBlockStartCycle = 0;
 	uint64_t _verificationStart = 0;
 	vector<TimedWrite>* _timedWrites = nullptr;
 
@@ -116,7 +120,7 @@ private:
 	bool RenderAudioFrame();
 	bool RenderDriverFrame();
 	bool RunSoundRoutine();
-	bool ExecuteDriverCall(uint16_t entry, const NesCpuState& sourceCpu);
+	bool ExecuteDriverCall(uint16_t entry, const NesCpuState& sourceCpu, NesTurboAudioProfile::Routine stop = {});
 	void FinishAudioFrame(uint32_t usedCycles);
 	bool CopyInputs(const std::array<uint8_t, NesTurboAudioRam::RamSize>& ram);
 	void ApplyExternalApuWrites(size_t start, size_t end);
