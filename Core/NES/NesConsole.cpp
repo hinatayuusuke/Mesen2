@@ -111,9 +111,14 @@ void NesConsole::ObserveTurboAudioWrite(uint16_t address, uint8_t value)
 	}
 }
 
+bool NesConsole::TracksTurboAudioRam() const
+{
+	return _turboAudio && _turboAudio->TracksSharedRam();
+}
+
 TurboAudioResult NesConsole::BeginTurboAudioAnalysis()
 {
-	if(_turboAudio && (!_turboAudio->_profile.Banked() || _turboAudio->_profile.ReplaysCommands())) {
+	if(_turboAudio && _turboAudioProgramHash.empty()) {
 		return TurboAudioResult::AlreadyRegistered;
 	}
 	if(_turboAudioProgramHash.empty() || _region != ConsoleRegion::Ntsc ||
@@ -136,7 +141,7 @@ TurboAudioResult NesConsole::FinishTurboAudioAnalysis()
 		return TurboAudioResult::NotRecording;
 	}
 	NesTurboAudioProfile profile;
-	TurboAudioResult result = _turboAudioAnalysis->Finish(profile, _turboAudio ? &_turboAudio->_profile : nullptr);
+	TurboAudioResult result = _turboAudioAnalysis->Finish(profile);
 	if(result != TurboAudioResult::InsufficientTrace) {
 		CancelTurboAudioAnalysis();
 	}
@@ -176,8 +181,8 @@ bool NesConsole::IsVsMainConsole()
 
 void NesConsole::Serialize(Serializer& s)
 {
-	if(!s.IsSaving()) {
-		CancelTurboAudioAnalysis();
+	if(!s.IsSaving() && _turboAudioAnalysis) {
+		_turboAudioAnalysis->MarkDiscontinuity();
 	}
 	if(!s.IsSaving() && _turboAudio) {
 		_turboAudio->Reset();
@@ -212,7 +217,9 @@ void NesConsole::Serialize(Serializer& s)
 
 void NesConsole::Reset()
 {
-	CancelTurboAudioAnalysis();
+	if(_turboAudioAnalysis) {
+		_turboAudioAnalysis->MarkDiscontinuity();
+	}
 	if(_turboAudio) {
 		_turboAudio->Reset();
 	}
@@ -305,8 +312,7 @@ LoadRomResult NesConsole::LoadRom(VirtualFile& romFile)
 
 		if(!_hdAudioDevice) {
 			_turboAudio = NesTurboAudio::Create(*this, romData);
-			if((!_turboAudio || (_turboAudio->_profile.Banked() && !_turboAudio->_profile.ReplaysCommands())) &&
-				NesTurboAudioProfile::CanRecord(romData) &&
+			if(NesTurboAudioProfile::CanRecord(romData) &&
 				(romData.Info.MapperID != 1 || NesTurboAudio::GetMmc1(*this))) {
 				_turboAudioImageHash = SHA1::GetHash(romData.RawData);
 				_turboAudioProgramHash = NesTurboAudioProfile::ProgramImageHash(romData);
@@ -373,6 +379,9 @@ void NesConsole::RunFrame()
 
 	if(_turboAudio && !_turboAudioAnalysis) {
 		_turboAudio->BeginFrame();
+	}
+	if(_turboAudioAnalysis) {
+		_turboAudioAnalysis->BeginFrame();
 	}
 
 	uint32_t frame = _ppu->GetFrameCount();

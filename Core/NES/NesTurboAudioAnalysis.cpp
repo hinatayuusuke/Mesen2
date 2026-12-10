@@ -1,249 +1,539 @@
 #include "pch.h"
 #include "NES/NesTurboAudioAnalysis.h"
+#include "NES/APU/NesApu.h"
 #include "NES/NesConsole.h"
 #include "NES/NesCpu.h"
+#include "NES/NesSoundMixer.h"
+#include "Shared/Emulator.h"
+#include "Shared/EmuSettings.h"
 #include "Shared/MessageManager.h"
 #include "Utilities/HexUtilities.h"
+#include <map>
+#include <set>
 
 NesTurboAudioAnalysis::NesTurboAudioAnalysis(NesConsole& console, string imageHash, string programHash, MMC1* mapper)
 	: _console(console), _imageHash(std::move(imageHash)), _programHash(std::move(programHash)), _mapper(mapper),
-		_maxFrames(mapper ? MaxBankedFrames : MaxFrames)
+		_internalRam(console.GetMemoryManager()->GetInternalRam()), _cartRam(mapper ? mapper->GetAudioWorkRam() : nullptr)
 {
+}
+
+void NesTurboAudioAnalysis::BeginFrame()
+{
+	if(_atLimit) {
+		return;
+	}
+	Emulator* emu = _console.GetEmulator();
+	if(_console.GetRegion() != ConsoleRegion::Ntsc || emu->IsRunAheadFrame() || emu->GetSettings()->GetEmulationSpeed() != 100) {
+		MarkDiscontinuity();
+		return;
+	}
+	_frame = {};
+	_frame.Number = emu->GetFrameCount();
+	_frame.StartCycle = _console.GetMasterClock();
+	_frame.NewSegment = _newSegment;
+	_frame.Audio = NesTurboAudio::SaveAudioState(_console);
+	NesTurboAudio::CopyDriverRam(_console, _mapper, _frame.StartRam);
+	_stack.clear();
+	_nextEntry = 0;
+	_instruction = 0;
+	_previousOpcode = 0;
+	_unsupported = 0;
+	_apuWrites = 0;
+	_tonalWrites = 0;
+	_recording = true;
+}
+
+void NesTurboAudioAnalysis::EndFrame()
+{
+	if(!_recording) {
+		return;
+	}
+	_recording = false;
+	uint64_t cycles = _console.GetMasterClock() - _frame.StartCycle;
+	if(cycles > 0xFFFF) {
+		MarkDiscontinuity();
+		return;
+	}
+	_frame.Cycles = static_cast<uint16_t>(cycles);
+	_frame.Channels = NesTurboAudio::GetChannels(_console);
+	_frame.Accesses.shrink_to_fit();
+	_frame.Calls.shrink_to_fit();
+	_traceBytes += sizeof(Frame) + _frame.Accesses.capacity() * sizeof(Access) +
+		_frame.Calls.capacity() * sizeof(Call) + _frame.Audio.capacity();
+	_frames.push_back(std::move(_frame));
+	_newSegment = false;
+	_atLimit = _frames.size() >= MaxFrames || _traceBytes >= MaxTraceBytes;
+	if(_atLimit) {
+		MessageManager::DisplayMessage("TurboAudioMenu", "TurboAudioCaptureLimit");
+	}
+}
+
+void NesTurboAudioAnalysis::MarkDiscontinuity()
+{
+	_recording = false;
+	_newSegment = true;
+	_stack.clear();
+}
+
+void NesTurboAudioAnalysis::CloseCall(Call& call)
+{
+	uint64_t cycle = _console.GetMasterClock() - _frame.StartCycle;
+	call.EndCycle = static_cast<uint16_t>(cycle);
+	call.EndAccess = static_cast<uint32_t>(_frame.Accesses.size());
+	call.Safe = _previousOpcode == 0x60 && _unsupported == call.Unsupported && cycle >= call.Cycle && cycle - call.Cycle <= 10000;
+	call.ApuWrites = _apuWrites - call.ApuWrites;
+	call.TonalWrites = _tonalWrites - call.TonalWrites;
 }
 
 void NesTurboAudioAnalysis::ObserveInstruction(uint16_t address, uint8_t opcode)
 {
+	_instruction = address;
 	const NesCpuState& cpu = _console.GetCpu()->GetState();
-	if(_insideRoutine && address == _returnAddress && cpu.SP == _frame.Cpu.SP) {
-		_insideRoutine = false;
+	while(!_stack.empty() && cpu.SP > _frame.Calls[_stack.back()].Cpu.SP) {
+		CloseCall(_frame.Calls[_stack.back()]);
+		_stack.pop_back();
 	}
 
-	while(!_calls.empty() && cpu.SP >= _calls.back().StackPointer) {
-		_calls.pop_back();
+	bool jump = address == _nextEntry && (_previousOpcode == 0x4C || _previousOpcode == 0x6C);
+	bool newCall = address == _nextEntry && _previousOpcode == 0x20;
+	_previousOpcode = opcode;
+	_nextEntry = 0;
+	if(opcode == 0x20 || opcode == 0x4C || opcode == 0x6C) {
+		auto* memory = _console.GetMemoryManager();
+		uint16_t operand = memory->DebugReadWord(address + 1);
+		if(opcode != 0x6C) {
+			_nextEntry = operand;
+		} else if(operand < 0x2000 || operand >= 0x6000) {
+			uint16_t high = (operand & 0xFF00) | static_cast<uint8_t>(operand + 1);
+			_nextEntry = memory->DebugRead(operand) | (memory->DebugRead(high) << 8);
+		}
 	}
-	if(opcode != 0x20 || address < 0x8000 || address > 0xFFFC || cpu.SP < 2) {
+
+	if(address < 0x8000) {
+		// A cartridge RAM trampoline can lead to a ROM entry, but a call that
+		// executes the trampoline itself cannot run in the isolated audio CPU.
+		_unsupported++;
+		return;
+	}
+	if((!newCall && !jump) || cpu.SP > 0xFD) {
+		return;
+	}
+	if(_frame.Calls.size() >= MaxFrameCalls) {
+		MarkDiscontinuity();
 		return;
 	}
 
-	NesMemoryManager* memory = _console.GetMemoryManager();
-	uint16_t entry = memory->DebugReadWord(address + 1);
-	if(entry < 0x8000) {
+	int32_t offset = _console.GetMapper()->GetAbsoluteAddress(address).Address;
+	if(offset < 0) {
 		return;
 	}
-	EntryPoint point{ entry, 0 };
+	Routine entry{ address, static_cast<uint32_t>(offset) };
+	if(jump && std::any_of(_stack.rbegin(), _stack.rend(), [&](size_t index) {
+		const Call& call = _frame.Calls[index];
+		return call.Cpu.SP == cpu.SP && call.Entry == entry;
+	})) {
+		return;
+	}
+	Call call = {};
+	call.Entry = entry;
+	call.Cycle = static_cast<uint16_t>(_console.GetMasterClock() - _frame.StartCycle);
+	call.BeginAccess = static_cast<uint32_t>(_frame.Accesses.size());
+	call.Unsupported = _unsupported;
+	call.ApuWrites = _apuWrites;
+	call.TonalWrites = _tonalWrites;
+	call.Cpu = cpu;
 	if(_mapper) {
-		int32_t offset = _mapper->GetAbsoluteAddress(entry).Address;
-		if(offset < 0) {
-			return;
-		}
-		point.PrgOffset = static_cast<uint32_t>(offset);
+		call.Mapper = _mapper->GetAudioState();
+		call.Banks = NesTurboAudio::GetPrgBanks(*_mapper);
 	}
-	_calls.push_back({ point, static_cast<uint16_t>(address + 3), cpu.SP });
-	if(point == _entry) {
-		if(++_callsInFrame != 1) {
-			_frameInvalid = true;
-			return;
-		}
-		std::copy_n(memory->GetInternalRam(), NesTurboAudioFrame::InternalRamSize, _frame.Ram.begin());
-		if(_mapper) {
-			if(uint8_t* cartRam = _mapper->GetAudioWorkRam()) {
-				std::copy_n(cartRam, NesTurboAudioFrame::CartRamSize, _frame.Ram.begin() + NesTurboAudioFrame::InternalRamSize);
-			}
-			_frame.Mapper = _mapper->GetAudioState();
-			_frame.Banks = NesTurboAudio::GetPrgBanks(*_mapper);
-			_frame.ApuWritesBeforeCall = _frame.ExternalApuWrites.size();
-		}
-		_frame.Cpu = cpu;
-		_returnAddress = _calls.back().Return;
-		_insideRoutine = true;
+	_stack.push_back(_frame.Calls.size());
+	_frame.Calls.push_back(call);
+}
+
+void NesTurboAudioAnalysis::Record(AccessType type, uint16_t address, uint8_t value, uint8_t previous, uint32_t prgOffset)
+{
+	if(_frame.Accesses.size() >= MaxFrameAccesses) {
+		MarkDiscontinuity();
+		return;
 	}
+	_frame.Accesses.push_back({ static_cast<uint16_t>(_console.GetMasterClock() - _frame.StartCycle), address, type, value, previous, prgOffset });
+}
+
+bool NesTurboAudioAnalysis::IsMappedRam(uint16_t address) const
+{
+	return NesTurboAudio::IsDriverRam(address, _cartRam != nullptr) &&
+		(address < 0x2000 || _mapper->GetAbsoluteAddress(address).Address >= 0);
 }
 
 void NesTurboAudioAnalysis::OnRead(uint16_t address, uint8_t value, MemoryOperationType operation)
 {
-	if(_frames.size() == _maxFrames) {
+	if(!_recording) {
 		return;
 	}
 	if(operation == MemoryOperationType::ExecOpCode) {
 		ObserveInstruction(address, value);
-	} else if(_insideRoutine && (address < 0x2000 || (_mapper && address >= 0x6000 && address < 0x8000 &&
-		_mapper->GetAbsoluteAddress(address).Address >= 0))) {
-		size_t input = NesTurboAudioFrame::InputIndex(address);
-		if(operation != MemoryOperationType::DummyRead && (input < 0x100 || input >= 0x200) && !_written[input]) {
-			_readBeforeWrite.set(input);
+	} else if(IsMappedRam(address)) {
+		if(operation != MemoryOperationType::DummyRead) {
+			Record(AccessType::ReadRam, NesTurboAudio::NormalizeRamAddress(address), value);
 		}
-	} else if(_insideRoutine && address < 0x8000 && !NesTurboAudio::IsApuDummyRead(address, operation)) {
-		_frameInvalid = true;
-		_outsideAccess = address;
+	} else if(address >= 0x2000 && address < 0x8000 && !NesTurboAudio::IsApuDummyRead(address, operation)) {
+		_unsupported++;
 	}
 }
 
 void NesTurboAudioAnalysis::OnWrite(uint16_t address, uint8_t value)
 {
-	if(_frames.size() == _maxFrames) {
+	if(!_recording) {
 		return;
 	}
-	if(_entry.Address != 0) {
-		if(address < 0x2000 || (_mapper && address >= 0x6000 && address < 0x8000 &&
-			_mapper->GetAbsoluteAddress(address).Address >= 0)) {
-			size_t input = NesTurboAudioFrame::InputIndex(address);
-			if(_insideRoutine) {
-				_written.set(input);
-				if(value == 0) {
-					_cleared.set(input);
+	if(IsMappedRam(address)) {
+		address = NesTurboAudio::NormalizeRamAddress(address);
+		uint8_t previous = address < 0x800 ? _internalRam[address] : _cartRam[address - 0x6000];
+		Record(AccessType::WriteRam, address, value, previous);
+	} else if(NesTurboAudio::IsApuWrite(address)) {
+		if(address == 0x4015 && (value & 0x10)) {
+			_unsupported++;
+			Record(AccessType::Unsupported, address, value);
+		} else {
+			_apuWrites++;
+			_tonalWrites += address <= 0x400F;
+			uint32_t offset = _instruction >= 0x8000 ? static_cast<uint32_t>(_console.GetMapper()->GetAbsoluteAddress(_instruction).Address) : UINT32_MAX;
+			Record(AccessType::WriteApu, address, value, 0, offset);
+		}
+	} else if(address >= 0x2000 && (!_mapper || address < 0x8000)) {
+		_unsupported++;
+	}
+}
+
+std::optional<NesTurboAudioAnalysis::Routine> NesTurboAudioAnalysis::FindUpdate() const
+{
+	struct Coverage
+	{
+		uint32_t Frames = 0;
+		uint32_t TonalFrames = 0;
+		uint32_t Writes = 0;
+		uint32_t LastFrame = 0;
+		uint32_t ExtraCalls = 0;
+	};
+	std::map<Routine, Coverage> coverage;
+	for(size_t i = 0; i < _frames.size(); i++) {
+		for(const Call& call : _frames[i].Calls) {
+			if(!call.Safe) {
+				continue;
+			}
+			auto& stats = coverage[call.Entry];
+			if(stats.LastFrame != i + 1) {
+				stats.Frames++;
+				stats.TonalFrames += call.TonalWrites > 0;
+				stats.LastFrame = static_cast<uint32_t>(i + 1);
+			} else {
+				stats.ExtraCalls++;
+			}
+			stats.Writes += call.ApuWrites;
+		}
+	}
+	std::optional<Routine> best;
+	std::tuple<uint32_t, uint32_t, uint32_t> score = {};
+	for(const auto& [entry, stats] : coverage) {
+		if(stats.Frames < MinAudioFrames || stats.TonalFrames < 4 || stats.ExtraCalls > stats.Frames / 2) {
+			continue;
+		}
+		auto candidate = std::make_tuple(stats.TonalFrames, stats.Writes, stats.Frames - stats.ExtraCalls);
+		if(candidate > score) {
+			best = entry;
+			score = candidate;
+		}
+	}
+	return best;
+}
+
+void NesTurboAudioAnalysis::GetRamDependencies(const Frame& frame, const Call& call, RamAddresses& inputs, RamAddresses& changed)
+{
+	RamAddresses written;
+	Ram initial, values;
+	vector<size_t> touched;
+	for(uint32_t i = call.BeginAccess; i < call.EndAccess; i++) {
+		const Access& access = frame.Accesses[i];
+		if(access.Type == AccessType::ReadRam) {
+			size_t index = NesTurboAudioRam::InputIndex(access.Address);
+			if(!written[index]) {
+				inputs.set(index);
+			}
+		} else if(access.Type == AccessType::WriteRam) {
+			size_t index = NesTurboAudioRam::InputIndex(access.Address);
+			if(!written[index]) {
+				written.set(index);
+				initial[index] = access.Previous;
+				touched.push_back(index);
+			}
+			values[index] = access.Value;
+		}
+	}
+	for(size_t index : touched) {
+		if(initial[index] != values[index]) {
+			changed.set(index);
+		}
+	}
+}
+
+vector<const NesTurboAudioAnalysis::Call*> NesTurboAudioAnalysis::SelectCalls(const Frame& frame, const NesTurboAudioProfile& profile) const
+{
+	vector<const Call*> selected;
+	uint16_t endCycle = 0;
+	Routine update{ profile.Entry, profile.EntryOffset };
+	for(const Call& call : frame.Calls) {
+		if(call.Cycle >= endCycle && (call.Entry == update || std::binary_search(profile.Commands.begin(), profile.Commands.end(), call.Entry))) {
+			selected.push_back(&call);
+			endCycle = call.EndCycle;
+		}
+	}
+	return selected;
+}
+
+vector<NesTurboAudioAnalysis::Routine> NesTurboAudioAnalysis::FindCommands(const RamAddresses& owned, const NesTurboAudioProfile& profile) const
+{
+	std::set<Routine> ineligible;
+	for(const Frame& frame : _frames) {
+		auto updates = SelectCalls(frame, profile);
+		for(const Call& call : frame.Calls) {
+			if(!call.Safe || std::any_of(updates.begin(), updates.end(), [&](const Call* update) {
+				return call.Cycle < update->EndCycle && call.EndCycle > update->Cycle;
+			})) {
+				ineligible.insert(call.Entry);
+			}
+		}
+	}
+
+	std::set<Routine> commands;
+	for(const Frame& frame : _frames) {
+		uint16_t endCycle = 0;
+		for(const Call& call : frame.Calls) {
+			if(call.Cycle < endCycle || call.BeginAccess == call.EndAccess || ineligible.count(call.Entry)) {
+				continue;
+			}
+			if(!call.ApuWrites) {
+				RamAddresses inputs, changed;
+				GetRamDependencies(frame, call, inputs, changed);
+				if((owned & changed).none() || (changed & ~owned).count() > 32) {
+					continue;
 				}
-			} else {
-				_external.set(input);
 			}
-		} else if(NesTurboAudio::IsApuWrite(address)) {
-			if((!_insideRoutine && !_mapper) || (address == 0x4015 && (value & 0x10)) ||
-				_frame.Writes.size() + _frame.ExternalApuWrites.size() >= 512) {
-				_frameInvalid = true;
-				_outsideAccess = address;
-			} else if(_insideRoutine) {
-				_frame.Writes.push_back((static_cast<uint32_t>(address) << 8) | value);
-			} else {
-				_frame.ExternalApuWrites.push_back((static_cast<uint32_t>(address) << 8) | value);
+			commands.insert(call.Entry);
+			endCycle = call.EndCycle;
+		}
+	}
+	return { commands.begin(), commands.end() };
+}
+
+void NesTurboAudioAnalysis::FindInputs(NesTurboAudioProfile& profile) const
+{
+	RamAddresses reads, changed, external;
+	for(const Frame& frame : _frames) {
+		auto calls = SelectCalls(frame, profile);
+		for(const Call* call : calls) {
+			if(call->Safe) {
+				GetRamDependencies(frame, *call, reads, changed);
 			}
-		} else if(_insideRoutine && (!_mapper || address < 0x8000)) {
-			_frameInvalid = true;
-			_outsideAccess = address;
 		}
-		return;
-	}
-
-	if(!NesTurboAudio::IsApuWrite(address)) {
-		return;
-	}
-
-	if(!_frameHasSound) {
-		for(const Call& call : _calls) {
-			_frameCandidates.push_back(call.Entry);
+		size_t entry = 0;
+		for(size_t i = 0; i < frame.Accesses.size(); i++) {
+			while(entry < calls.size() && calls[entry]->EndAccess <= i) {
+				entry++;
+			}
+			const Access& access = frame.Accesses[i];
+			if(access.Type == AccessType::WriteRam && (entry == calls.size() || calls[entry]->BeginAccess > i)) {
+				external.set(NesTurboAudioRam::InputIndex(access.Address));
+			}
 		}
-	} else {
-		_frameCandidates.erase(std::remove_if(_frameCandidates.begin(), _frameCandidates.end(), [&](EntryPoint entry) {
-			return std::none_of(_calls.begin(), _calls.end(), [=](const Call& call) { return call.Entry == entry; });
-		}), _frameCandidates.end());
 	}
-	_frameHasSound = true;
-	_frameHasTone |= address >= 0x4000 && address <= 0x400F;
-}
-
-void NesTurboAudioAnalysis::DiscoverEntry()
-{
-	if(!_frameHasSound) {
-		return;
-	}
-	_candidates.erase(std::remove_if(_candidates.begin(), _candidates.end(), [&](EntryPoint entry) {
-		return std::find(_frameCandidates.begin(), _frameCandidates.end(), entry) == _frameCandidates.end();
-	}), _candidates.end());
-	if(_candidates.empty()) {
-		_candidates = _frameCandidates;
-		_soundFrames = 0;
-		_tonalFrames = 0;
-	}
-	if(!_candidates.empty()) {
-		_soundFrames++;
-		_tonalFrames += _frameHasTone;
-		if(_soundFrames >= 8 && _tonalFrames >= 2) {
-			_entry = _candidates.back();
-			_lastEntry = _entry.Address;
+	auto inputs = reads & external;
+	for(size_t index = 0; index < inputs.size(); index++) {
+		if(inputs[index]) {
+			uint16_t address = static_cast<uint16_t>(index < 0x800 ? index : 0x6000 + index - 0x800);
+			(changed[index] ? profile.SharedRam : profile.Inputs).push_back(address);
 		}
 	}
 }
 
-void NesTurboAudioAnalysis::ClearSamples()
+bool NesTurboAudioAnalysis::Verify(NesTurboAudioProfile& profile) const
 {
-	_frames.clear();
-	_inputsRead.reset();
-	_inputsWritten.reset();
-	_inputsCleared.reset();
-	_outsideWrites.reset();
-}
-
-void NesTurboAudioAnalysis::EndFrame()
-{
-	if(_frames.size() == _maxFrames) {
-		return;
+	NesTurboAudio audio(_console, profile);
+	if(!audio.StartAudio(false)) {
+		MessageManager::Log("[Turbo audio] Could not start the isolated replay");
+		return false;
 	}
-	if(_entry.Address == 0) {
-		DiscoverEntry();
-	} else if(_frameInvalid || _insideRoutine || _callsInFrame != 1) {
-		ClearSamples();
-		_discardedFrames++;
-		_entry = {};
-		_candidates.clear();
-	} else {
-		_frames.push_back(_frame);
-		_inputsRead |= _readBeforeWrite;
-		_inputsWritten |= _written;
-		_inputsCleared |= _cleared;
-		_outsideWrites |= _external;
-	}
+	auto* shadow = audio._audioConsole.get();
+	auto* cpu = shadow->GetCpu();
+	auto* memory = shadow->GetMemoryManager();
+	vector<NesTurboAudio::TimedWrite> observed, expected;
+	audio._timedWrites = &observed;
+	constexpr uint16_t jsrCycles = 6;
+	constexpr int cycleTolerance = 3;
+	std::set<NesTurboAudioProfile::PrgBanks> banks;
+	std::set<Routine> writers;
+	bool nextSegment = true;
+	uint32_t updates = 0;
 
-	_frameCandidates.clear();
-	_frameHasSound = false;
-	_frameHasTone = false;
-	_frameInvalid = false;
-	_insideRoutine = false;
-	_callsInFrame = 0;
-	_frame.Writes.clear();
-	_frame.ExternalApuWrites.clear();
-	_frame.ApuWritesBeforeCall = 0;
-	_readBeforeWrite.reset();
-	_written.reset();
-	_cleared.reset();
-	_external.reset();
-}
-
-TurboAudioResult NesTurboAudioAnalysis::Finish(NesTurboAudioProfile& profile, const NesTurboAudioProfile* existing)
-{
-	if(_frames.size() < MinFrames) {
-		MessageManager::Log("[Turbo audio] Captured " + std::to_string(_frames.size()) + " consecutive sound updates");
-		if(_lastEntry != 0) {
-			MessageManager::Log("[Turbo audio] Last candidate $" + HexUtilities::ToHex(_lastEntry, true) +
-				", rejected updates " + std::to_string(_discardedFrames) +
-				", last unrelated access $" + HexUtilities::ToHex(_outsideAccess, true));
+	for(const Frame& frame : _frames) {
+		auto calls = SelectCalls(frame, profile);
+		if(std::any_of(calls.begin(), calls.end(), [](const Call* call) { return !call->Safe; }) ||
+			std::any_of(frame.Accesses.begin(), frame.Accesses.end(), [](const Access& access) {
+				return access.Type == AccessType::Unsupported;
+			})) {
+			nextSegment = true;
+			continue;
 		}
+
+		if(nextSegment || frame.NewSegment) {
+			profile.VerifiedSegments++;
+			nextSegment = false;
+			cpu->GetState().CycleCount = frame.StartCycle;
+			if(!audio.LoadAudioState(frame.Audio)) {
+				return false;
+			}
+			std::copy_n(frame.StartRam.begin(), NesTurboAudioRam::InternalRamSize, memory->GetInternalRam());
+			if(audio._audioMapper && audio._audioMapper->GetAudioWorkRam()) {
+				std::copy_n(frame.StartRam.begin() + NesTurboAudioRam::InternalRamSize,
+					NesTurboAudioRam::CartRamSize, audio._audioMapper->GetAudioWorkRam());
+			}
+		}
+
+		auto error = [&](const string& details) {
+			MessageManager::Log("[Turbo audio] Segment " + std::to_string(profile.VerifiedSegments) +
+				", game frame " + std::to_string(frame.Number) + ": " + details);
+			return false;
+		};
+
+		observed.clear();
+		expected.clear();
+		audio._verificationStart = cpu->GetCycleCount();
+		auto advance = [&](uint16_t target) {
+			uint64_t elapsed = cpu->GetCycleCount() - audio._verificationStart;
+			if(elapsed < target) {
+				cpu->RunIdleCycles(static_cast<uint32_t>(target - elapsed));
+			}
+		};
+
+		Ram gameRam = frame.StartRam;
+		size_t entry = 0;
+		uint32_t coveredEnd = 0;
+		for(size_t i = 0; i <= frame.Accesses.size(); i++) {
+			while(entry < calls.size() && calls[entry]->BeginAccess == i) {
+				const Call& call = *calls[entry++];
+				NesTurboAudio::DriverEvent event{ call.Entry.first };
+				event.Cpu = call.Cpu;
+				event.Cpu.SP += 2;
+				event.Mapper = call.Mapper;
+				event.Banks = call.Banks;
+				for(uint16_t address : profile.Inputs) {
+					event.Inputs.push_back(gameRam[NesTurboAudioRam::InputIndex(address)]);
+				}
+				advance(call.Cycle > jsrCycles ? call.Cycle - jsrCycles : 0);
+				if(!audio.ExecuteDriverEvent(event)) {
+					return error("could not replay routine $" + HexUtilities::ToHex(event.Address, true));
+				}
+				if(_mapper) {
+					banks.insert(call.Banks);
+				}
+				updates += call.Entry == Routine{ profile.Entry, profile.EntryOffset };
+				coveredEnd = call.EndAccess;
+			}
+			if(i == frame.Accesses.size()) {
+				break;
+			}
+			const Access& access = frame.Accesses[i];
+			if(access.Type == AccessType::WriteRam) {
+				gameRam[NesTurboAudioRam::InputIndex(access.Address)] = access.Value;
+				if(i >= coveredEnd && std::binary_search(profile.SharedRam.begin(), profile.SharedRam.end(), access.Address)) {
+					advance(access.Cycle);
+					if(!audio.ExecuteDriverEvent({ access.Address, access.Value })) {
+						return error("invalid cartridge RAM input");
+					}
+				}
+			} else if(access.Type == AccessType::WriteApu) {
+				expected.push_back({ access.Cycle, access.Address, access.Value });
+				if(i >= coveredEnd) {
+					if(access.PrgOffset == UINT32_MAX) {
+						return error("APU write from unmapped program code");
+					}
+					writers.emplace(access.Address, access.PrgOffset);
+					advance(access.Cycle);
+					memory->Write(access.Address, access.Value, MemoryOperationType::Write);
+				}
+			}
+		}
+
+		size_t index = 0;
+		while(index < expected.size() && index < observed.size() &&
+			expected[index].Address == observed[index].Address && expected[index].Value == observed[index].Value &&
+			std::abs(int(expected[index].Cycle) - observed[index].Cycle) <= cycleTolerance) {
+			index++;
+		}
+		if(index != expected.size() || index != observed.size()) {
+			const auto describe = [&](const vector<NesTurboAudio::TimedWrite>& writes) {
+				if(index == writes.size()) {
+					return string("none");
+				}
+				const auto& write = writes[index];
+				return "$" + HexUtilities::ToHex(write.Address, true) + "=$" + HexUtilities::ToHex(write.Value, true) +
+					" at CPU cycle " + std::to_string(write.Cycle);
+			};
+			return error("APU write differs, expected " + describe(expected) + ", replayed " + describe(observed));
+		}
+		if(cpu->GetCycleCount() - audio._verificationStart > frame.Cycles) {
+			return error("audio execution exceeded the recorded frame");
+		}
+		advance(frame.Cycles);
+		shadow->GetApu()->EndFrame();
+		shadow->GetSoundMixer()->DiscardBufferedAudio();
+		if(NesTurboAudio::GetChannels(*shadow) != frame.Channels) {
+			return error("APU channel state differs at end of frame");
+		}
+		profile.VerifiedFrames++;
+	}
+	profile.Banks.assign(banks.begin(), banks.end());
+	profile.DirectWrites.assign(writers.begin(), writers.end());
+	return updates >= MinAudioFrames && banks.size() <= NesTurboAudioProfile::MaxBankConfigurations &&
+		writers.size() <= NesTurboAudioProfile::MaxDirectWrites;
+}
+
+TurboAudioResult NesTurboAudioAnalysis::Finish(NesTurboAudioProfile& profile)
+{
+	auto update = FindUpdate();
+	if(!update) {
+		MessageManager::Log("[Turbo audio] No recurring audio update found in " + std::to_string(_frames.size()) + " recorded frames");
 		return TurboAudioResult::InsufficientTrace;
 	}
-	RamAddresses inputs = _inputsRead & _outsideWrites;
-	RamAddresses queues = inputs & _inputsWritten & _inputsCleared;
-	profile = {};
-	profile.Entry = _entry.Address;
+	profile.Driver = NesTurboAudioDriver::Analyzed;
 	profile.ProgramHash = _programHash;
+	profile.Entry = update->first;
+	profile.EntryOffset = update->second;
 	if(_mapper) {
-		profile.EntryOffset = _entry.PrgOffset;
-		for(const auto& frame : _frames) {
-			profile.Banks.push_back(frame.Banks);
-		}
-		std::sort(profile.Banks.begin(), profile.Banks.end());
-		profile.Banks.erase(std::unique(profile.Banks.begin(), profile.Banks.end()), profile.Banks.end());
-		if(profile.Banks.size() > NesTurboAudioProfile::MaxBankConfigurations) {
-			return TurboAudioResult::VerificationFailed;
-		}
+		profile.Banks.push_back(NesTurboAudio::GetPrgBanks(*_mapper));
 	}
-	MessageManager::Log("[Turbo audio] Verifying sound routine at $" + HexUtilities::ToHex(_entry.Address, true));
-	for(size_t input = 0; input < inputs.size(); input++) {
-		if(inputs[input] && (input < 0x100 || input >= 0x200)) {
-			uint16_t address = static_cast<uint16_t>(input < 0x800 ? input : 0x6000 + input - 0x800);
-			profile.Inputs.push_back(address);
-			if(queues[input]) {
-				profile.Queues.push_back(address);
+
+	RamAddresses reads, changed;
+	for(const Frame& frame : _frames) {
+		for(const Call& call : frame.Calls) {
+			if(call.Safe && call.Entry == *update) {
+				GetRamDependencies(frame, call, reads, changed);
 			}
 		}
 	}
-	if(!NesTurboAudio::Verify(_console, profile, _frames)) {
+	profile.Commands = FindCommands(reads & changed, profile);
+	FindInputs(profile);
+	MessageManager::Log("[Turbo audio] Update $" + HexUtilities::ToHex(profile.Entry, true) +
+		", commands " + std::to_string(profile.Commands.size()) + ", inputs " + std::to_string(profile.Inputs.size()) +
+		", shared RAM " + std::to_string(profile.SharedRam.size()));
+	if(profile.Commands.size() > NesTurboAudioProfile::MaxCommands || profile.Inputs.size() > NesTurboAudioProfile::MaxInputs ||
+		profile.SharedRam.size() > NesTurboAudioProfile::MaxInputs) {
+		MessageManager::Log("[Turbo audio] The recording exceeds the supported number of audio routines or RAM inputs");
 		return TurboAudioResult::VerificationFailed;
 	}
-	if(existing && profile.Banked() && profile.Entry == existing->Entry && profile.EntryOffset == existing->EntryOffset &&
-		profile.ProgramHash == existing->ProgramHash && profile.Inputs == existing->Inputs && profile.Queues == existing->Queues) {
-		vector<NesTurboAudioProfile::PrgBanks> banks;
-		std::set_union(profile.Banks.begin(), profile.Banks.end(), existing->Banks.begin(), existing->Banks.end(),
-			std::back_inserter(banks));
-		if(banks.size() <= NesTurboAudioProfile::MaxBankConfigurations) {
-			profile.Banks = std::move(banks);
-		}
+	if(!Verify(profile)) {
+		return TurboAudioResult::VerificationFailed;
 	}
+	MessageManager::Log("[Turbo audio] Verified " + std::to_string(profile.VerifiedFrames) + " of " +
+		std::to_string(_frames.size()) + " recorded frames in " + std::to_string(profile.VerifiedSegments) + " segments");
 	return profile.Save(_imageHash) ? TurboAudioResult::Registered : TurboAudioResult::SaveFailed;
 }

@@ -24,12 +24,17 @@ enum class NesTurboAudioDriver : uint8_t
 	Recorded,
 	MachRider,
 	DragonQuest4,
+	Analyzed,
 };
 
 struct NesTurboAudioProfile
 {
 	using PrgBanks = std::array<uint32_t, 2>;
+	using Routine = std::pair<uint16_t, uint32_t>;
 	static constexpr size_t MaxBankConfigurations = 64;
+	static constexpr size_t MaxCommands = 96;
+	static constexpr size_t MaxInputs = 256;
+	static constexpr size_t MaxDirectWrites = 256;
 
 	uint16_t ProgramStart = 0x8000;
 	uint16_t CallAddress = 0;
@@ -41,9 +46,15 @@ struct NesTurboAudioProfile
 	uint32_t EntryOffset = 0;
 	vector<PrgBanks> Banks;
 	NesTurboAudioDriver Driver = NesTurboAudioDriver::Recorded;
+	vector<Routine> Commands = {};
+	vector<Routine> DirectWrites = {};
+	vector<uint16_t> SharedRam = {};
+	uint32_t VerifiedFrames = 0;
+	uint32_t VerifiedSegments = 0;
 
 	bool Banked() const { return !Banks.empty() || Driver == NesTurboAudioDriver::DragonQuest4; }
 	bool ReplaysCommands() const { return Driver != NesTurboAudioDriver::Recorded; }
+	bool Analyzed() const { return Driver == NesTurboAudioDriver::Analyzed; }
 
 	static std::optional<NesTurboAudioProfile> Find(RomData& rom);
 	static TurboAudioResult Register(string filename);

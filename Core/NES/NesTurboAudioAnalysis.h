@@ -6,61 +6,95 @@ class NesTurboAudioAnalysis final : public INesAudioTrace
 {
 public:
 	NesTurboAudioAnalysis(NesConsole& console, string imageHash, string programHash, MMC1* mapper);
+	void BeginFrame();
 	void EndFrame();
-	TurboAudioResult Finish(NesTurboAudioProfile& profile, const NesTurboAudioProfile* existing);
+	void MarkDiscontinuity();
+	TurboAudioResult Finish(NesTurboAudioProfile& profile);
 
 private:
-	struct EntryPoint
-	{
-		uint16_t Address = 0;
-		uint32_t PrgOffset = 0;
+	using Routine = NesTurboAudioProfile::Routine;
+	using Ram = std::array<uint8_t, NesTurboAudioRam::RamSize>;
+	using RamAddresses = std::bitset<NesTurboAudioRam::RamSize>;
 
-		bool operator==(const EntryPoint& other) const
-		{
-			return Address == other.Address && PrgOffset == other.PrgOffset;
-		}
+	enum class AccessType : uint8_t { ReadRam, WriteRam, WriteApu, Unsupported };
+	struct Access
+	{
+		uint16_t Cycle;
+		uint16_t Address;
+		AccessType Type;
+		uint8_t Value;
+		uint8_t Previous;
+		uint32_t PrgOffset;
 	};
 
 	struct Call
 	{
-		EntryPoint Entry;
-		uint16_t Return;
-		uint8_t StackPointer;
+		Routine Entry;
+		uint16_t Cycle;
+		uint16_t EndCycle = 0;
+		uint32_t BeginAccess;
+		uint32_t EndAccess = 0;
+		uint32_t Unsupported;
+		uint32_t ApuWrites;
+		uint32_t TonalWrites;
+		bool Safe = false;
+		NesCpuState Cpu;
+		MMC1::AudioState Mapper = {};
+		NesTurboAudioProfile::PrgBanks Banks = {};
 	};
 
-	static constexpr size_t MinFrames = 48;
-	static constexpr size_t MaxFrames = 240;
-	static constexpr size_t MaxBankedFrames = 1200;
-	using RamAddresses = std::bitset<NesTurboAudioFrame::RamSize>;
+	struct Frame
+	{
+		uint32_t Number = 0;
+		uint64_t StartCycle = 0;
+		uint16_t Cycles = 0;
+		bool NewSegment = false;
+		string Audio;
+		Ram StartRam = {};
+		NesTurboAudio::Channels Channels = {};
+		vector<Access> Accesses;
+		vector<Call> Calls;
+	};
+
+	static constexpr uint32_t MinAudioFrames = 48;
+	static constexpr size_t MaxFrames = 2400;
+	static constexpr size_t MaxTraceBytes = 256 * 1024 * 1024;
+	static constexpr size_t MaxFrameAccesses = 32000;
+	static constexpr size_t MaxFrameCalls = 4096;
 
 	NesConsole& _console;
 	string _imageHash;
 	string _programHash;
 	MMC1* _mapper;
-	const size_t _maxFrames;
-	vector<Call> _calls;
-	vector<EntryPoint> _frameCandidates;
-	vector<EntryPoint> _candidates;
-	vector<NesTurboAudioFrame> _frames;
-	NesTurboAudioFrame _frame = {};
-	RamAddresses _readBeforeWrite, _written, _cleared, _external;
-	RamAddresses _inputsRead, _inputsWritten, _inputsCleared, _outsideWrites;
-	EntryPoint _entry;
-	uint16_t _returnAddress = 0;
-	unsigned _soundFrames = 0;
-	unsigned _tonalFrames = 0;
-	unsigned _callsInFrame = 0;
-	unsigned _discardedFrames = 0;
-	uint16_t _lastEntry = 0;
-	uint16_t _outsideAccess = 0;
-	bool _frameHasSound = false;
-	bool _frameHasTone = false;
-	bool _frameInvalid = false;
-	bool _insideRoutine = false;
+	uint8_t* _internalRam;
+	uint8_t* _cartRam;
+
+	vector<Frame> _frames;
+	Frame _frame;
+	vector<size_t> _stack;
+	size_t _traceBytes = 0;
+	uint32_t _unsupported = 0;
+	uint32_t _apuWrites = 0;
+	uint32_t _tonalWrites = 0;
+	uint16_t _nextEntry = 0;
+	uint16_t _instruction = 0;
+	uint8_t _previousOpcode = 0;
+	bool _recording = false;
+	bool _newSegment = true;
+	bool _atLimit = false;
 
 	void OnRead(uint16_t address, uint8_t value, MemoryOperationType operation) override;
 	void OnWrite(uint16_t address, uint8_t value) override;
 	void ObserveInstruction(uint16_t address, uint8_t opcode);
-	void DiscoverEntry();
-	void ClearSamples();
+	void CloseCall(Call& call);
+	void Record(AccessType type, uint16_t address, uint8_t value = 0, uint8_t previous = 0, uint32_t prgOffset = UINT32_MAX);
+	bool IsMappedRam(uint16_t address) const;
+	std::optional<Routine> FindUpdate() const;
+	vector<const Call*> SelectCalls(const Frame& frame, const NesTurboAudioProfile& profile) const;
+	vector<Routine> FindCommands(const RamAddresses& owned, const NesTurboAudioProfile& profile) const;
+	void FindInputs(NesTurboAudioProfile& profile) const;
+	bool Verify(NesTurboAudioProfile& profile) const;
+
+	static void GetRamDependencies(const Frame& frame, const Call& call, RamAddresses& inputs,
+		RamAddresses& changed);
 };

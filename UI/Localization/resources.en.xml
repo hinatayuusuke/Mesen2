@@ -1737,12 +1737,13 @@
 		<Message ID="TurboAudioCancelRecording">Cancel audio analysis</Message>
 		<Message ID="TurboAudioRegistered">Audio profile registered. Use fast forward to play audio at normal speed. Reload the ROM if it was already open when you selected it.</Message>
 		<Message ID="TurboAudioAlreadyRegistered">This ROM already has a normal-speed audio profile.</Message>
-		<Message ID="TurboAudioNeedsRecording">Open this ROM and enter gameplay at normal speed. Then choose Tools → Normal-speed audio during fast forward → Start audio analysis. Play through background music and at least one sound effect before choosing Verify and save audio profile.</Message>
-		<Message ID="TurboAudioRecording">Audio analysis is ready. Resume gameplay at 100%, trigger a sound effect, then choose Verify and save audio profile.</Message>
+		<Message ID="TurboAudioNeedsRecording">Open this ROM at normal speed, then choose Tools → Normal-speed audio during fast forward → Start audio analysis. Record the scene transitions, music and sound effects you want to use before choosing Verify and save audio profile.</Message>
+		<Message ID="TurboAudioRecording">Audio analysis is ready. Play at 100% and record scene transitions, music and sound effects before choosing Verify and save audio profile.</Message>
+		<Message ID="TurboAudioCaptureLimit">Recording limit reached. Verify and save the captured audio profile.</Message>
 		<Message ID="TurboAudioUnsupported">Audio analysis requires a supported NES cartridge (Mapper 0 or MMC1) running at 100% in NTSC. Recognized FDS games use their included profiles.</Message>
 		<Message ID="TurboAudioInvalidRom">The selected file could not be loaded as a NES or FDS ROM.</Message>
 		<Message ID="TurboAudioInsufficientTrace">A repeatable sound update has not been captured yet. Continue playing in a scene with music and sound effects, then try Verify and save audio profile again.</Message>
-		<Message ID="TurboAudioVerificationFailed">The isolated audio routine did not reproduce the captured APU writes. No profile was saved. You can start another analysis in a scene with continuous sound.</Message>
+		<Message ID="TurboAudioVerificationFailed">The captured sound did not pass verification. Open Tools → Log Window for the first replay difference.</Message>
 		<Message ID="TurboAudioSaveFailed">The audio profile could not be saved in the Mesen home folder.</Message>
 		<Message ID="TurboAudioNotRecording">Start audio analysis while the game is running before verifying its profile.</Message>
 		<Message ID="LastSession">Last Session</Message>

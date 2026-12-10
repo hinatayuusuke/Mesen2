@@ -94,6 +94,7 @@ public:
 	bool UsesNesTurboAudio() const;
 	void ObserveTurboAudioInstruction(uint16_t address, uint8_t opcode);
 	bool HasTurboAudioProfile() const { return _turboAudio != nullptr; }
+	bool TracksTurboAudioRam() const;
 	void ObserveTurboAudioWrite(uint16_t address, uint8_t value);
 	TurboAudioResult BeginTurboAudioAnalysis();
 	TurboAudioResult FinishTurboAudioAnalysis();
