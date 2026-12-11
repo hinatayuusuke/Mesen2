@@ -5,7 +5,6 @@
 #include "Utilities/FolderUtilities.h"
 #include "Utilities/miniz.h"
 #include "Utilities/sha1.h"
-#include <atomic>
 #include <filesystem>
 #include <fstream>
 
@@ -13,12 +12,6 @@ namespace
 {
 	constexpr size_t FramesPerBlock = 32;
 	constexpr uint32_t MaxBlockBytes = 32 * 1024 * 1024;
-
-	std::filesystem::path EvidencePath(const string& imageHash, const string& hash)
-	{
-		return std::filesystem::u8path(FolderUtilities::GetHomeFolder()) / "TurboAudio" /
-			(imageHash + "." + hash + ".trace");
-	}
 
 	void WriteSize(std::ostream& out, uint32_t size)
 	{
@@ -249,14 +242,16 @@ TurboAudioResult NesTurboAudioAnalysis::LoadEvidence(const NesTurboAudioProfile&
 	const size_t prgSize = _console.GetEmulator()->GetMemory(MemoryType::NesPrgRom).Size;
 	size_t bytes = _traceBytes;
 	size_t segments = 0;
+	NesTurboAudioStorage storage(_imageHash);
+	if(!storage.IsValid() || storage.Generation() != profile.FileHash) {
+		return TurboAudioResult::VerificationDataUnavailable;
+	}
 	for(const string& hash : profile.Evidence) {
-		auto path = EvidencePath(_imageHash, hash);
-		std::error_code error;
-		uintmax_t size = std::filesystem::file_size(path, error);
-		std::ifstream in(path, std::ios::binary);
-		if(error || size > MaxHistoryBytes || !in || SHA1::GetHash(in) != hash) {
+		auto trace = storage.OpenEvidence(hash, MaxHistoryBytes);
+		if(!trace || SHA1::GetHash(*trace) != hash) {
 			return TurboAudioResult::VerificationDataUnavailable;
 		}
+		auto& in = *trace;
 		in.clear();
 		in.seekg(0);
 		string found(signature.size(), '\0');
@@ -320,19 +315,16 @@ TurboAudioResult NesTurboAudioAnalysis::LoadEvidence(const NesTurboAudioProfile&
 		? TurboAudioResult::Registered : TurboAudioResult::VerificationDataUnavailable;
 }
 
-string NesTurboAudioAnalysis::SaveEvidence(const vector<size_t>& frames)
+unique_ptr<NesTurboAudioEvidence> NesTurboAudioAnalysis::SaveEvidence(const vector<size_t>& frames)
 {
-	namespace fs = std::filesystem;
-	static std::atomic<uint64_t> nextTemp{0};
-	fs::path temp = EvidencePath(_imageHash, "pending-" +
-		std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) + "-" + std::to_string(nextTemp++));
+	auto evidence = std::make_unique<NesTurboAudioEvidence>(_imageHash);
 	std::error_code error;
-	fs::create_directories(temp.parent_path(), error);
+	std::filesystem::create_directories(evidence->Path.parent_path(), error);
 	if(error) {
 		return {};
 	}
 
-	std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+	std::ofstream out(evidence->Path, std::ios::binary | std::ios::trunc);
 	out << "MTAE1" << _imageHash << _programHash << (_mapper ? '1' : '0');
 	for(size_t start = 0; out && start < frames.size(); start += FramesPerBlock) {
 		if(IsCancelled()) {
@@ -359,17 +351,10 @@ string NesTurboAudioAnalysis::SaveEvidence(const vector<size_t>& frames)
 		out.write(reinterpret_cast<const char*>(compressed.data()), size);
 	}
 	out.close();
-	if(out) {
-		std::ifstream data(temp, std::ios::binary);
-		if(data) {
-			string hash = SHA1::GetHash(data);
-			data.close();
-			fs::rename(temp, EvidencePath(_imageHash, hash), error);
-			if(!error) {
-				return hash;
-			}
-		}
+	std::ifstream data(evidence->Path, std::ios::binary);
+	if(!out || !data) {
+		return {};
 	}
-	fs::remove(temp, error);
-	return {};
+	evidence->Hash = SHA1::GetHash(data);
+	return evidence;
 }

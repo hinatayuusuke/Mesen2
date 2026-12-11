@@ -562,6 +562,7 @@
     <ClInclude Include="NES\NesTurboAudioAuto.h" />
     <ClInclude Include="NES\NesTurboAudioAnalysis.h" />
     <ClInclude Include="NES\NesTurboAudioProfile.h" />
+    <ClInclude Include="NES\NesTurboAudioStorage.h" />
     <ClInclude Include="NES\NesTypes.h" />
     <ClInclude Include="NES\APU\NoiseChannel.h" />
     <ClInclude Include="NES\OpenBusHandler.h" />
@@ -937,6 +938,7 @@
     <ClCompile Include="NES\NesTurboAudioAnalysis.cpp" />
     <ClCompile Include="NES\NesTurboAudioAnalysisHistory.cpp" />
     <ClCompile Include="NES\NesTurboAudioProfile.cpp" />
+    <ClCompile Include="NES\NesTurboAudioStorage.cpp" />
     <ClCompile Include="Shared\CdReader.cpp" />
     <ClCompile Include="Shared\DebuggerRequest.cpp" />
     <ClCompile Include="Shared\HistoryViewer.cpp" />

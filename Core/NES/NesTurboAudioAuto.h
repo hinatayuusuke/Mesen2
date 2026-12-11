@@ -32,7 +32,7 @@ private:
 	static constexpr uint32_t CheckpointInterval = 60;
 	static constexpr uint32_t HistoryFrames = 420;
 	static constexpr uint32_t RetryFrames = 900;
-	static constexpr size_t MaxKeys = 1024;
+	static constexpr size_t MaxKeys = NesTurboAudioStorage::MaxCoverageKeys;
 	static constexpr uint64_t InitialHash = 0xcbf29ce484222325;
 	static constexpr uint64_t PlaybackFailure = 1ull << 60;
 
@@ -67,7 +67,26 @@ private:
 		TurboAudioResult Status = TurboAudioResult::InsufficientTrace;
 		NesTurboAudioProfile Profile;
 		string PreviousHash;
-		vector<uint64_t> Keys;
+		std::set<uint64_t> Coverage;
+	};
+
+	struct Job
+	{
+		std::atomic_bool Cancelled{false};
+		std::mutex StateLock;
+		bool Verified = false;
+
+		bool MarkVerified()
+		{
+			std::lock_guard<std::mutex> lock(StateLock);
+			return Verified = !Cancelled.load();
+		}
+
+		bool PauseBeforeVerification()
+		{
+			std::lock_guard<std::mutex> lock(StateLock);
+			return !Verified && !Cancelled.exchange(true);
+		}
 	};
 
 	NesConsole& _console;
@@ -81,7 +100,7 @@ private:
 	shared_ptr<const Window> _activeWindow;
 	shared_ptr<const Window> _suspendedWindow;
 	std::future<Result> _worker;
-	shared_ptr<std::atomic_bool> _cancelled;
+	shared_ptr<Job> _job;
 	std::optional<NesTurboAudioProfile> _deferredProfile;
 	string _coverageHash;
 	std::set<uint64_t> _covered;
@@ -97,10 +116,9 @@ private:
 	bool CollectWorker(bool preservePlayback);
 	void UpdateWorker();
 	void LoadCoverage(const string& hash);
-	void SaveCoverage();
 
 	static bool Replay(NesConsole& console, const Window& window, const std::atomic_bool& cancelled,
 		NesTurboAudioAnalysis* analysis, const NesTurboAudioProfile* profile, uint32_t speed);
 	static Result Analyze(VirtualFile rom, shared_ptr<const Window> window, std::optional<NesTurboAudioProfile> previous,
-		const shared_ptr<std::atomic_bool>& cancelled);
+		std::set<uint64_t> coverage, const shared_ptr<Job>& job);
 };

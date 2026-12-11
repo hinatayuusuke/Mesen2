@@ -16,7 +16,8 @@ public:
 	// A background caller validates playback before staging evidence and publishes the
 	// profile itself after confirming that its recording session is still current.
 	TurboAudioResult Finish(NesTurboAudioProfile& profile, const NesTurboAudioProfile* previous = nullptr,
-		const std::function<bool(const NesTurboAudioProfile&)>& validatePlayback = {});
+		const std::function<bool(const NesTurboAudioProfile&)>& validatePlayback = {},
+		unique_ptr<NesTurboAudioEvidence>* stagedEvidence = nullptr);
 
 private:
 	class EvidenceBuffer;
@@ -121,7 +122,7 @@ private:
 	void FindInputs(NesTurboAudioProfile& profile) const;
 	bool Verify(NesTurboAudioProfile& profile, size_t previousFrames, Verification& result) const;
 	TurboAudioResult LoadEvidence(const NesTurboAudioProfile& profile, vector<Frame>& history) const;
-	string SaveEvidence(const vector<size_t>& frames);
+	unique_ptr<NesTurboAudioEvidence> SaveEvidence(const vector<size_t>& frames);
 	void SerializeEvidenceFrame(EvidenceBuffer& buffer, Frame& frame, bool newSegment) const;
 	bool ValidateEvidenceFrame(const Frame& frame, size_t prgSize) const;
 	static size_t TraceSize(const Frame& frame);

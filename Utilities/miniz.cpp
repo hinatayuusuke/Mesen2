@@ -2307,7 +2307,11 @@ static mz_bool mz_zip_get_file_modified_time(const char *pFilename, mz_uint16 *p
 #else
   struct MZ_FILE_STAT_STRUCT file_stat;
   // On Linux with x86 glibc, this call will fail on large files (>= 0x80000000 bytes) unless you compiled with _LARGEFILE64_SOURCE. Argh.
+  #ifdef _MSC_VER
+  if (_wstat(utf8::utf8::decode(pFilename).c_str(), &file_stat) != 0)
+  #else
   if (MZ_FILE_STAT(pFilename, &file_stat) != 0)
+  #endif
     return MZ_FALSE;
   mz_zip_time_to_dos_time(file_stat.st_mtime, pDOS_time, pDOS_date);
 #endif // #ifdef MINIZ_NO_TIME

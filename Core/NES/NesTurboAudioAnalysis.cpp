@@ -689,7 +689,7 @@ bool NesTurboAudioAnalysis::Verify(NesTurboAudioProfile& profile, size_t previou
 }
 
 TurboAudioResult NesTurboAudioAnalysis::Finish(NesTurboAudioProfile& profile, const NesTurboAudioProfile* previous,
-	const std::function<bool(const NesTurboAudioProfile&)>& validatePlayback)
+	const std::function<bool(const NesTurboAudioProfile&)>& validatePlayback, unique_ptr<NesTurboAudioEvidence>* stagedEvidence)
 {
 	if(IsCancelled() || _frames.size() < MinAudioFrames) {
 		return TurboAudioResult::InsufficientTrace;
@@ -824,23 +824,25 @@ TurboAudioResult NesTurboAudioAnalysis::Finish(NesTurboAudioProfile& profile, co
 	if(IsCancelled()) {
 		return TurboAudioResult::InsufficientTrace;
 	}
-	string evidence = SaveEvidence(verified.AddedFrames);
-	if(evidence.empty()) {
+	auto evidence = SaveEvidence(verified.AddedFrames);
+	if(!evidence) {
 		return TurboAudioResult::SaveFailed;
 	}
 	if(previous) {
 		profile.Evidence = previous->Evidence;
 	}
-	if(std::find(profile.Evidence.begin(), profile.Evidence.end(), evidence) != profile.Evidence.end()) {
+	if(std::find(profile.Evidence.begin(), profile.Evidence.end(), evidence->Hash) != profile.Evidence.end()) {
 		return TurboAudioResult::AlreadyRegistered;
 	}
-	profile.Evidence.push_back(std::move(evidence));
+	profile.Evidence.push_back(evidence->Hash);
 	profile.ProtectLegacy = protectLegacy;
 	profile.EvidenceInvalid = false;
 	MessageManager::Log("[Turbo audio] Verified " + std::to_string(profile.VerifiedFrames) + " of " +
 		std::to_string(_frames.size()) + " recorded frames in " + std::to_string(profile.VerifiedSegments) + " segments");
 	const string emptyHash;
-	if(!validatePlayback && !profile.Save(_imageHash, previous ? &previous->FileHash : &emptyHash)) {
+	if(stagedEvidence) {
+		*stagedEvidence = std::move(evidence);
+	} else if(!profile.Save(_imageHash, { previous ? &previous->FileHash : &emptyHash, evidence.get() })) {
 		return TurboAudioResult::SaveFailed;
 	}
 	return previous ? TurboAudioResult::Extended : TurboAudioResult::Registered;
