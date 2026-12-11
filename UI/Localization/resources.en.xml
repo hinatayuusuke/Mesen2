@@ -1731,6 +1731,7 @@
 	</Forms>
 	<Messages>
 		<Message ID="TurboAudioMenu">Normal-speed audio during fast forward</Message>
+		<Message ID="TurboAudioAutoReady">The audio profile is ready. New gameplay can extend it automatically.</Message>
 		<Message ID="TurboAudioSelectRom">Analyze and register ROM...</Message>
 		<Message ID="TurboAudioStartRecording">Start audio analysis</Message>
 		<Message ID="TurboAudioFinishRecording">Verify and save audio profile</Message>

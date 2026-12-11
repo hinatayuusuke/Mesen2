@@ -266,6 +266,9 @@ TurboAudioResult NesTurboAudioAnalysis::LoadEvidence(const NesTurboAudioProfile&
 
 		bool first = true;
 		while(in.peek() != std::char_traits<char>::eof()) {
+			if(IsCancelled()) {
+				return TurboAudioResult::InsufficientTrace;
+			}
 			uint32_t rawSize = ReadSize(in);
 			uint32_t compressedSize = ReadSize(in);
 			if(rawSize == 0 || rawSize > MaxBlockBytes || compressedSize == 0 ||
@@ -332,6 +335,10 @@ string NesTurboAudioAnalysis::SaveEvidence(const vector<size_t>& frames)
 	std::ofstream out(temp, std::ios::binary | std::ios::trunc);
 	out << "MTAE1" << _imageHash << _programHash << (_mapper ? '1' : '0');
 	for(size_t start = 0; out && start < frames.size(); start += FramesPerBlock) {
+		if(IsCancelled()) {
+			out.setstate(std::ios::failbit);
+			break;
+		}
 		EvidenceBuffer buffer;
 		uint32_t count = static_cast<uint32_t>(std::min(FramesPerBlock, frames.size() - start));
 		buffer.Number(count);

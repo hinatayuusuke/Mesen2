@@ -1177,6 +1177,11 @@ template<class T> void NesPpu<T>::DebugCopyOutputBuffer(uint16_t *target)
 
 template<class T> void NesPpu<T>::SendFrame()
 {
+	if(_settings->CheckFlag(EmulationFlags::NesAudioReplay)) {
+		_enableOamDecay = _settings->GetNesConfig().EnableOamDecay;
+		_emu->ProcessEndOfFrame();
+		return;
+	}
 	UpdateGrayscaleAndIntensifyBits();
 
 	_emu->ProcessEvent(EventType::EndFrame);

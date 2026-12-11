@@ -325,7 +325,13 @@
     <ClCompile Include="NES\NesTurboAudio.cpp">
       <Filter>NES</Filter>
     </ClCompile>
+    <ClCompile Include="NES\NesTurboAudioAuto.cpp">
+      <Filter>NES</Filter>
+    </ClCompile>
     <ClInclude Include="NES\NesTurboAudio.h">
+      <Filter>NES</Filter>
+    </ClInclude>
+    <ClInclude Include="NES\NesTurboAudioAuto.h">
       <Filter>NES</Filter>
     </ClInclude>
     <ClCompile Include="NES\NesTurboAudioAnalysis.cpp">

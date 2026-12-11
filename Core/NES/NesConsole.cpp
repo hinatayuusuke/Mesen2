@@ -26,6 +26,7 @@
 #include "NES/Mappers/FDS/Fds.h"
 #include "NES/NesTurboAudio.h"
 #include "NES/NesTurboAudioAnalysis.h"
+#include "NES/NesTurboAudioAuto.h"
 #include "Shared/Emulator.h"
 #include "Shared/Audio/SoundMixer.h"
 #include "Shared/SaveStateManager.h"
@@ -101,11 +102,20 @@ bool NesConsole::UsesNesTurboAudio() const
 
 void NesConsole::ObserveTurboAudioInstruction(uint16_t address, uint8_t opcode)
 {
+	if(_turboAudioAuto && !_turboAudio->_profile.Commands.empty()) {
+		_turboAudioAuto->ObserveInstruction(address);
+	}
 	_turboAudio->ObserveSourceInstruction(address, opcode);
 }
 
 void NesConsole::ObserveTurboAudioWrite(uint16_t address, uint8_t value)
 {
+	if(_turboAudioAuto) {
+		_turboAudioAuto->ObserveWrite(address, value);
+	}
+	if(_audioReplayHash && NesTurboAudio::IsApuWrite(address)) {
+		NesTurboAudioAuto::HashWrite(*_audioReplayHash, GetMasterClock(), address, value);
+	}
 	if(_turboAudio) {
 		_turboAudio->ObserveSourceWrite(address, value);
 	}
@@ -126,6 +136,9 @@ TurboAudioResult NesConsole::BeginTurboAudioAnalysis()
 		return TurboAudioResult::Unsupported;
 	}
 	CancelTurboAudioAnalysis();
+	if(_turboAudioAuto) {
+		_turboAudioAuto->Interrupt();
+	}
 	if(_turboAudio) {
 		_turboAudio->Reset();
 	}
@@ -181,6 +194,9 @@ bool NesConsole::IsVsMainConsole()
 
 void NesConsole::Serialize(Serializer& s)
 {
+	if(!s.IsSaving() && _turboAudioAuto) {
+		_turboAudioAuto->Interrupt();
+	}
 	if(!s.IsSaving() && _turboAudioAnalysis) {
 		_turboAudioAnalysis->MarkDiscontinuity();
 	}
@@ -217,6 +233,9 @@ void NesConsole::Serialize(Serializer& s)
 
 void NesConsole::Reset()
 {
+	if(_turboAudioAuto) {
+		_turboAudioAuto->Interrupt();
+	}
 	if(_turboAudioAnalysis) {
 		_turboAudioAnalysis->MarkDiscontinuity();
 	}
@@ -311,11 +330,19 @@ LoadRomResult NesConsole::LoadRom(VirtualFile& romFile)
 		_mapper->OnAfterResetPowerOn();
 
 		if(!_hdAudioDevice) {
-			_turboAudio = NesTurboAudio::Create(*this, romData);
+			bool audioReplay = _emu->GetSettings()->CheckFlag(EmulationFlags::NesAudioReplay);
+			if(!audioReplay) {
+				_turboAudio = NesTurboAudio::Create(*this, romData);
+			}
 			if(NesTurboAudioProfile::CanRecord(romData) &&
 				(romData.Info.MapperID != 1 || NesTurboAudio::GetMmc1(*this))) {
 				_turboAudioImageHash = SHA1::GetHash(romData.RawData);
 				_turboAudioProgramHash = NesTurboAudioProfile::ProgramImageHash(romData);
+				if(_emu->GetSettings()->CheckFlag(EmulationFlags::NesAutoAudio) &&
+					(!_turboAudio || _turboAudio->_profile.Analyzed())) {
+					_turboAudioAuto.reset(new NesTurboAudioAuto(*this, romData.RawData, romFile.GetFileName()));
+					_controlManager->RegisterInputRecorder(_turboAudioAuto.get());
+				}
 			}
 		}
 	}
@@ -377,6 +404,9 @@ void NesConsole::RunFrame()
 {
 	UpdateRegion();
 
+	if(_turboAudioAuto) {
+		_turboAudioAuto->BeginFrame();
+	}
 	if(_turboAudio && !_turboAudioAnalysis) {
 		_turboAudio->BeginFrame();
 	}
@@ -408,6 +438,9 @@ void NesConsole::RunFrame()
 
 	if(_turboAudio) {
 		_turboAudio->EndFrame();
+	}
+	if(_turboAudioAuto) {
+		_turboAudioAuto->EndFrame();
 	}
 
 	if(!_nextFrameOverclockDisabled) {

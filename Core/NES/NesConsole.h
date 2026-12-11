@@ -17,6 +17,7 @@ class EmuSettings;
 class NesSoundMixer;
 class NesTurboAudio;
 class NesTurboAudioAnalysis;
+class NesTurboAudioAuto;
 enum class TurboAudioResult : uint32_t;
 class INesMemoryHandler;
 class BaseVideoFilter;
@@ -37,6 +38,7 @@ class NesConsole final : public IConsole
 {
 private:
 	friend class NesTurboAudio;
+	friend class NesTurboAudioAuto;
 
 	Emulator* _emu = nullptr;
 
@@ -63,6 +65,8 @@ private:
 	bool _audioOnly = false;
 
 	bool _nextFrameOverclockDisabled = false;
+	unique_ptr<NesTurboAudioAuto> _turboAudioAuto;
+	uint64_t* _audioReplayHash = nullptr;
 	
 	void UpdateRegion(bool forceUpdate = false);
 	void LoadHdPack(VirtualFile& romFile);

@@ -42,6 +42,7 @@ public:
 private:
 	friend class NesConsole;
 	friend class NesTurboAudioAnalysis;
+	friend class NesTurboAudioAuto;
 	static constexpr uint32_t ProgramSize = 0x8000;
 	static constexpr uint32_t MaxRoutineCycles = 10000;
 	static constexpr uint16_t CallStubAddress = 0x5000;

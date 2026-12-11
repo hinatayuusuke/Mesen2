@@ -87,6 +87,7 @@ void Emulator::Initialize(bool enableShortcuts)
 {
 	_systemActionManager.reset(new SystemActionManager(this));
 	if(enableShortcuts) {
+		_settings->SetFlag(EmulationFlags::NesAutoAudio);
 		_shortcutKeyHandler.reset(new ShortcutKeyHandler(this));
 		_notificationManager->RegisterNotificationListener(_shortcutKeyHandler);
 	}
@@ -249,6 +250,10 @@ void Emulator::OnBeforeSendFrame()
 
 void Emulator::ProcessEndOfFrame()
 {
+	if(_settings->CheckFlag(EmulationFlags::NesAudioReplay)) {
+		_console->GetControlManager()->ProcessEndOfFrame();
+		return;
+	}
 	if(!_isRunAheadFrame) {
 		_frameLimiter->ProcessFrame();
 		while(_frameLimiter->WaitForNextFrame()) {
@@ -377,6 +382,24 @@ bool Emulator::LoadRom(VirtualFile romFile, VirtualFile patchFile, bool stopRom,
 	}
 
 	return result;
+}
+
+bool Emulator::LoadNesAudioReplay(VirtualFile romFile, const NesConfig& config)
+{
+	_settings->SetFlag(EmulationFlags::NesAudioReplay);
+	_settings->GetNesConfig() = config;
+	_settings->GetNesConfig().AutoConfigureInput = false;
+	_settings->GetNesConfig().EnableHdPacks = false;
+	_settings->GetEmulationConfig().EmulationSpeed = 100;
+	_systemActionManager.reset(new SystemActionManager(this));
+	unique_ptr<IConsole> console(new NesConsole(this));
+	if(console->LoadRom(romFile) != LoadRomResult::Success) {
+		return false;
+	}
+	_rom.Format = console->GetRomFormat();
+	_consoleType = ConsoleType::Nes;
+	_console.reset(console);
+	return true;
 }
 
 bool Emulator::InternalLoadRom(VirtualFile romFile, VirtualFile patchFile, bool stopRom, bool forPowerCycle)

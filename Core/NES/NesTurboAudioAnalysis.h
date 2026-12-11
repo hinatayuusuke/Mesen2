@@ -1,16 +1,22 @@
 #pragma once
 #include "NES/NesTurboAudio.h"
+#include <atomic>
 #include <bitset>
+#include <functional>
 #include <set>
 
 class NesTurboAudioAnalysis final : public INesAudioTrace
 {
 public:
-	NesTurboAudioAnalysis(NesConsole& console, string imageHash, string programHash, MMC1* mapper);
+	NesTurboAudioAnalysis(NesConsole& console, string imageHash, string programHash, MMC1* mapper,
+		const std::atomic_bool* cancelled = nullptr);
 	void BeginFrame();
 	void EndFrame();
 	void MarkDiscontinuity();
-	TurboAudioResult Finish(NesTurboAudioProfile& profile, const NesTurboAudioProfile* previous = nullptr);
+	// A background caller validates playback before staging evidence and publishes the
+	// profile itself after confirming that its recording session is still current.
+	TurboAudioResult Finish(NesTurboAudioProfile& profile, const NesTurboAudioProfile* previous = nullptr,
+		const std::function<bool(const NesTurboAudioProfile&)>& validatePlayback = {});
 
 private:
 	class EvidenceBuffer;
@@ -80,6 +86,7 @@ private:
 	string _imageHash;
 	string _programHash;
 	MMC1* _mapper;
+	const std::atomic_bool* _cancelled;
 	uint8_t* _internalRam;
 	uint8_t* _cartRam;
 
@@ -106,6 +113,7 @@ private:
 	void ObserveLoopExit(uint16_t address, const NesCpuState& cpu);
 	void Record(AccessType type, uint16_t address, uint8_t value = 0, uint8_t previous = 0, uint32_t prgOffset = UINT32_MAX);
 	bool IsMappedRam(uint16_t address) const;
+	bool IsCancelled() const { return _cancelled && _cancelled->load(); }
 	std::optional<Routine> FindUpdate() const;
 	std::optional<Routine> FindBufferedUpdate(NesTurboAudioProfile& profile) const;
 	vector<const Call*> SelectCalls(const Frame& frame, const NesTurboAudioProfile& profile) const;
