@@ -113,6 +113,7 @@ private:
 	void QueueWindow();
 	void ClearCapture();
 	const NesTurboAudioProfile* LatestProfile() const;
+	void InstallProfile(const NesTurboAudioProfile& profile);
 	bool CollectWorker(bool preservePlayback);
 	void UpdateWorker();
 	void LoadCoverage(const string& hash);

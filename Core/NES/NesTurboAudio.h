@@ -45,6 +45,8 @@ private:
 	friend class NesTurboAudioAuto;
 	static constexpr uint32_t ProgramSize = 0x8000;
 	static constexpr uint32_t MaxRoutineCycles = 10000;
+	static constexpr uint8_t DmcQuietFrames = 4;
+	static constexpr uint8_t RepeatedDmcQuietFrames = 32;
 	static constexpr uint16_t CallStubAddress = 0x5000;
 	static constexpr uint16_t CallReturnAddress = CallStubAddress + 3;
 	static constexpr uint16_t ModeAddress = 0x0770;
@@ -64,11 +66,21 @@ private:
 		NesTurboAudioProfile::Routine Stop = {};
 	};
 
-	struct TimedWrite
+	struct TimedApuAccess
 	{
 		uint16_t Cycle;
 		uint16_t Address;
 		uint8_t Value;
+		bool Read = false;
+	};
+
+	struct DmcPlayback
+	{
+		uint32_t LastBusyFrame = 0;
+		uint8_t QuietFramesRequired = DmcQuietFrames;
+		uint8_t QuietFramesRemaining = 0;
+		bool FallingBack = false;
+		bool Busy = false;
 	};
 
 	using Channels = std::array<uint16_t, 5>;
@@ -90,9 +102,11 @@ private:
 	uint8_t _gameMode = 0;
 	bool _invalidProgram = false;
 	bool _longAudioFrame = false;
+	bool _audioStarted = false;
 	bool _capturedRequest = false;
 	bool _unsupportedAccess = false;
 	bool _sourceRoutineActive = false;
+	DmcPlayback _dmc;
 	unsigned _sourceCallsInFrame = 0;
 	uint16_t _sourceReturnAddress = 0;
 	NesCpuState _sourceCpu;
@@ -109,9 +123,10 @@ private:
 	NesTurboAudioProfile::Routine _sourceBlockStop = {};
 	uint64_t _sourceBlockStartCycle = 0;
 	uint64_t _verificationStart = 0;
-	vector<TimedWrite>* _timedWrites = nullptr;
+	vector<TimedApuAccess>* _timedApuAccesses = nullptr;
 
 	NesTurboAudio(NesConsole& console, const NesTurboAudioProfile& profile);
+	void DeferForDmc();
 	bool StartAudio(bool forPlayback);
 	void CaptureSoundRequests(uint16_t address);
 	void CaptureDriverCall(uint16_t address);

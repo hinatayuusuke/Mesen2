@@ -83,6 +83,8 @@ string NesTurboAudio::SaveAudioState(NesConsole& console)
 	Serializer saved(console.GetEmulator()->GetSettings()->GetVersion(), true);
 	saved.Stream(*console.GetApu(), "apu", -1);
 	saved.Stream(*console.GetSoundMixer(), "mixer", -1);
+	bool dmcIrq = console.GetCpu()->HasIrqSource(IRQSource::DMC);
+	saved.Stream(dmcIrq, "dmcIrq");
 	std::stringstream snapshot;
 	saved.SaveTo(snapshot, 0);
 	return snapshot.str();
@@ -97,6 +99,16 @@ bool NesTurboAudio::LoadAudioState(const string& snapshot)
 	}
 	restored.Stream(*_audioConsole->GetApu(), "apu", -1);
 	restored.Stream(*_audioConsole->GetSoundMixer(), "mixer", -1);
+	if(_profile.Analyzed()) {
+		bool dmcIrq = false;
+		restored.Stream(dmcIrq, "dmcIrq");
+		auto* cpu = _audioConsole->GetCpu();
+		if(dmcIrq) {
+			cpu->SetIrqSource(IRQSource::DMC);
+		} else {
+			cpu->ClearIrqSource(IRQSource::DMC);
+		}
+	}
 	return true;
 }
 
@@ -119,6 +131,7 @@ NesTurboAudio::Channels NesTurboAudio::GetChannels(NesConsole& console)
 void NesTurboAudio::BeginFrame()
 {
 	_sourceCallsInFrame = 0;
+	_dmc.FallingBack = _dmc.Busy = false;
 	Emulator* emu = _console.GetEmulator();
 	uint32_t speed = emu->GetSettings()->GetEmulationSpeed();
 	if(speed > 100 &&
@@ -131,12 +144,39 @@ void NesTurboAudio::BeginFrame()
 		if(_invalidProgram) {
 			return;
 		}
-		if(_profile.Smb || !_console.GetApu()->IsDmcSamplePlaying()) {
+		bool dmcPlaying = !_profile.Smb && _console.GetApu()->IsDmcSamplePlaying();
+		if(_profile.Analyzed()) {
+			if(dmcPlaying) {
+				DeferForDmc();
+				return;
+			}
+			if(_dmc.QuietFramesRemaining) {
+				_dmc.FallingBack = true;
+				return;
+			}
+		}
+		if(!dmcPlaying) {
 			_frameSpeed = speed;
 			return;
 		}
 	}
 	Reset();
+}
+
+void NesTurboAudio::DeferForDmc()
+{
+	uint32_t frame = _console.GetEmulator()->GetFrameCount();
+	if(_frameSpeed) {
+		// Use a longer quiet period if a new request arrives shortly after an earlier fallback.
+		uint32_t lastBusyFrame = _dmc.LastBusyFrame;
+		Reset();
+		if(lastBusyFrame && frame - lastBusyFrame <= RepeatedDmcQuietFrames) {
+			_dmc.QuietFramesRequired = RepeatedDmcQuietFrames;
+		}
+	}
+	_dmc.LastBusyFrame = frame;
+	_dmc.FallingBack = _dmc.Busy = true;
+	_dmc.QuietFramesRemaining = _dmc.QuietFramesRequired;
 }
 
 bool NesTurboAudio::StartAudio(bool forPlayback)
@@ -178,6 +218,9 @@ bool NesTurboAudio::StartAudio(bool forPlayback)
 	memcpy(_audioConsole->GetMemoryManager()->GetInternalRam(), memory->GetInternalRam(), NesTurboAudioRam::InternalRamSize);
 	if(!_profile.Smb) {
 		// A driver may enable and configure its APU channels before entering its update routine.
+		if(_profile.Analyzed()) {
+			_audioConsole->GetCpu()->GetState().CycleCount = _console.GetMasterClock();
+		}
 		if(!LoadAudioState(SaveAudioState(_console))) {
 			_audioMapper.reset();
 			_audioConsole.reset();
@@ -185,8 +228,9 @@ bool NesTurboAudio::StartAudio(bool forPlayback)
 		}
 		_audioConsole->GetMemoryManager()->SetAudioTrace(this);
 	}
-	if(forPlayback) {
+	if(forPlayback && !_profile.Analyzed()) {
 		emu->GetSoundMixer()->StopAudio(true);
+		_audioStarted = true;
 	}
 	return true;
 }
@@ -405,15 +449,18 @@ void NesTurboAudio::CaptureSoundRequests(uint16_t address)
 
 void NesTurboAudio::ObserveSourceWrite(uint16_t address, uint8_t value)
 {
-	if(_profile.Smb || _frameSpeed == 0 || _invalidProgram) {
+	if(_profile.Smb || _invalidProgram) {
 		return;
 	}
-	if(address == 0x4015 && (value & 0x10)) {
-		// Let the live APU finish the sample before starting a new replay from its state.
-		Reset();
+	if(address == 0x4015 && (value & 0x10) && (_frameSpeed || _dmc.FallingBack)) {
+		if(_profile.Analyzed()) {
+			DeferForDmc();
+		} else {
+			Reset();
+		}
 		return;
 	}
-	if(!_audioConsole) {
+	if(_frameSpeed == 0 || !_audioConsole) {
 		return;
 	}
 	if(_profile.Analyzed() && !_insideDriverCall && IsDriverRam(address, _profile.Banked())) {
@@ -555,6 +602,11 @@ bool NesTurboAudio::RenderDriverFrame()
 	}
 	_driverEvents.clear();
 	FinishAudioFrame(static_cast<uint32_t>(cpu->GetCycleCount() - startCycle));
+	if(!_audioStarted) {
+		// A DMC request can cancel the replay before its first buffer is ready.
+		_console.GetEmulator()->GetSoundMixer()->StopAudio(true);
+		_audioStarted = true;
+	}
 	_audioConsole->GetSoundMixer()->PlayBufferedAudio();
 	return true;
 }
@@ -642,6 +694,13 @@ void NesTurboAudio::FinishAudioFrame(uint32_t usedCycles)
 
 void NesTurboAudio::EndFrame()
 {
+	if(_dmc.FallingBack) {
+		// Only complete game frames without a sample or a new request count toward resuming.
+		if(!_dmc.Busy && !_console.GetApu()->IsDmcSamplePlaying()) {
+			--_dmc.QuietFramesRemaining;
+		}
+		return;
+	}
 	if(!_audioConsole) {
 		return;
 	}
@@ -680,7 +739,10 @@ void NesTurboAudio::Reset()
 	if(_audioConsole) {
 		_audioMapper.reset();
 		_audioConsole.reset();
+	}
+	if(_audioStarted) {
 		_console.GetEmulator()->GetSoundMixer()->StopAudio(true);
+		_audioStarted = false;
 	}
 	_requests.fill(0);
 	_inputs.fill(0);
@@ -696,6 +758,7 @@ void NesTurboAudio::Reset()
 	_gameMode = 0;
 	_invalidProgram = false;
 	_longAudioFrame = false;
+	_dmc = {};
 }
 
 void NesTurboAudio::GetMemoryRanges(MemoryRanges& ranges)
@@ -732,8 +795,14 @@ void NesTurboAudio::WriteRam(uint16_t address, uint8_t value)
 	}
 }
 
-void NesTurboAudio::OnRead(uint16_t address, uint8_t, MemoryOperationType operation)
+void NesTurboAudio::OnRead(uint16_t address, uint8_t value, MemoryOperationType operation)
 {
+	if(_profile.Analyzed() && address == 0x4015) {
+		if(_timedApuAccesses) {
+			_timedApuAccesses->push_back({ static_cast<uint16_t>(_audioConsole->GetMasterClock() - _verificationStart), address, value, true });
+		}
+		return;
+	}
 	if(_audioMapper && address >= 0x6000) {
 		_unsupportedAccess |= _audioMapper->GetAbsoluteAddress(address).Address < 0;
 		return;
@@ -757,7 +826,7 @@ void NesTurboAudio::OnWrite(uint16_t address, uint8_t value)
 		_unsupportedAccess = true;
 		return;
 	}
-	if(_timedWrites) {
-		_timedWrites->push_back({ static_cast<uint16_t>(_audioConsole->GetMasterClock() - _verificationStart), address, value });
+	if(_timedApuAccesses) {
+		_timedApuAccesses->push_back({ static_cast<uint16_t>(_audioConsole->GetMasterClock() - _verificationStart), address, value });
 	}
 }

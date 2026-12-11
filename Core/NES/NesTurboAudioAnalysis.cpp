@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "NES/NesTurboAudioAnalysis.h"
 #include "NES/APU/NesApu.h"
+#include "NES/APU/NesApu.h"
 #include "NES/NesConsole.h"
 #include "NES/NesCpu.h"
 #include "NES/NesSoundMixer.h"
@@ -26,6 +27,12 @@ void NesTurboAudioAnalysis::BeginFrame()
 	}
 	Emulator* emu = _console.GetEmulator();
 	if(_console.GetRegion() != ConsoleRegion::Ntsc || emu->IsRunAheadFrame() || emu->GetSettings()->GetEmulationSpeed() != 100) {
+		MarkDiscontinuity();
+		return;
+	}
+	// A sample started in an earlier frame can still steal CPU cycles through DMA.
+	// The isolated driver has no DMC DMA and resumes from the next clean snapshot.
+	if(_console.GetApu()->IsDmcSamplePlaying()) {
 		MarkDiscontinuity();
 		return;
 	}
@@ -210,6 +217,8 @@ void NesTurboAudioAnalysis::OnRead(uint16_t address, uint8_t value, MemoryOperat
 	}
 	if(operation == MemoryOperationType::ExecOpCode) {
 		ObserveInstruction(address, value);
+	} else if(address == 0x4015) {
+		Record(AccessType::ReadApuStatus, address, value);
 	} else if(IsMappedRam(address)) {
 		if(operation != MemoryOperationType::DummyRead) {
 			Record(AccessType::ReadRam, NesTurboAudio::NormalizeRamAddress(address), value);
@@ -519,8 +528,8 @@ bool NesTurboAudioAnalysis::Verify(NesTurboAudioProfile& profile, size_t previou
 	auto* shadow = audio._audioConsole.get();
 	auto* cpu = shadow->GetCpu();
 	auto* memory = shadow->GetMemoryManager();
-	vector<NesTurboAudio::TimedWrite> observed, expected;
-	audio._timedWrites = &observed;
+	vector<NesTurboAudio::TimedApuAccess> observed, expected;
+	audio._timedApuAccesses = &observed;
 	constexpr uint16_t jsrCycles = 6;
 	constexpr int cycleTolerance = 3;
 	std::set<NesTurboAudioProfile::PrgBanks> banks;
@@ -636,6 +645,10 @@ bool NesTurboAudioAnalysis::Verify(NesTurboAudioProfile& profile, size_t previou
 						return error("invalid cartridge RAM input");
 					}
 				}
+			} else if(access.Type == AccessType::ReadApuStatus && i < coveredEnd) {
+				// The runtime replays reads made by the selected audio routines.
+				// Compare the status they see without injecting reads from game code.
+				expected.push_back({ access.Cycle, access.Address, access.Value, true });
 			} else if(access.Type == AccessType::WriteApu) {
 				expected.push_back({ access.Cycle, access.Address, access.Value });
 				if(i >= coveredEnd) {
@@ -650,21 +663,23 @@ bool NesTurboAudioAnalysis::Verify(NesTurboAudioProfile& profile, size_t previou
 		}
 
 		size_t index = 0;
+		// APU status bit 5 comes from the CPU open bus, which differs outside the isolated driver.
 		while(index < expected.size() && index < observed.size() &&
-			expected[index].Address == observed[index].Address && expected[index].Value == observed[index].Value &&
+			expected[index].Address == observed[index].Address && expected[index].Read == observed[index].Read &&
+			((expected[index].Value ^ observed[index].Value) & (expected[index].Read ? 0xDF : 0xFF)) == 0 &&
 			std::abs(int(expected[index].Cycle) - observed[index].Cycle) <= cycleTolerance) {
 			index++;
 		}
 		if(index != expected.size() || index != observed.size()) {
-			const auto describe = [&](const vector<NesTurboAudio::TimedWrite>& writes) {
-				if(index == writes.size()) {
+			const auto describe = [&](const vector<NesTurboAudio::TimedApuAccess>& accesses) {
+				if(index == accesses.size()) {
 					return string("none");
 				}
-				const auto& write = writes[index];
-				return "$" + HexUtilities::ToHex(write.Address, true) + "=$" + HexUtilities::ToHex(write.Value, true) +
-					" at CPU cycle " + std::to_string(write.Cycle);
+				const auto& access = accesses[index];
+				return string(access.Read ? "read $" : "write $") + HexUtilities::ToHex(access.Address, true) +
+					"=$" + HexUtilities::ToHex(access.Value, true) + " at CPU cycle " + std::to_string(access.Cycle);
 			};
-			return error("APU write differs, expected " + describe(expected) + ", replayed " + describe(observed));
+			return error("APU access differs, expected " + describe(expected) + ", replayed " + describe(observed));
 		}
 		if(cpu->GetCycleCount() - audio._verificationStart > frame.Cycles) {
 			return error("audio execution exceeded the recorded frame");

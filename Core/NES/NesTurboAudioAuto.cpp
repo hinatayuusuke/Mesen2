@@ -55,7 +55,7 @@ namespace
 	class ReplayAudio final : public IAudioDevice
 	{
 	public:
-		explicit ReplayAudio(NesConsole& console) : _console(console) {}
+		ReplayAudio(NesConsole& console, uint32_t speed) : _console(console), _framesPerBuffer((speed + 99) / 100) {}
 		uint32_t CompensatedSamples = 0;
 		bool Audible = false;
 
@@ -67,7 +67,35 @@ namespace
 			}
 		}
 
-		void Stop() override {}
+		const char* CheckFrame(bool dmcFallback, bool tonal)
+		{
+			const uint32_t stops = std::exchange(_stops, 0);
+			if(dmcFallback) {
+				_waitingForResume = true;
+				_resumeFrames = 0;
+				_dmcStops += stops;
+				if(_dmcStops > 1) {
+					return "repeated audio resets during DMC playback";
+				}
+			} else {
+				_dmcStops = 0;
+				if(_console.UsesNesTurboAudio()) {
+					_waitingForResume = false;
+				} else if(_waitingForResume && tonal && ++_resumeFrames >= _framesPerBuffer) {
+					return "audio compensation did not resume after DMC playback";
+				}
+			}
+
+			if(!_console.UsesNesTurboAudio() || CompensatedSamples != _previousSamples || stops) {
+				_framesWithoutSamples = 0;
+			} else if(++_framesWithoutSamples >= _framesPerBuffer) {
+				return "missing compensated audio buffer";
+			}
+			_previousSamples = CompensatedSamples;
+			return nullptr;
+		}
+
+		void Stop() override { ++_stops; }
 		void Pause() override {}
 		void ProcessEndOfFrame() override {}
 		string GetAvailableDevices() override { return {}; }
@@ -76,6 +104,13 @@ namespace
 
 	private:
 		NesConsole& _console;
+		const uint32_t _framesPerBuffer;
+		uint32_t _stops = 0;
+		uint32_t _dmcStops = 0;
+		uint32_t _resumeFrames = 0;
+		uint32_t _framesWithoutSamples = 0;
+		uint32_t _previousSamples = 0;
+		bool _waitingForResume = false;
 	};
 }
 
@@ -133,7 +168,7 @@ void NesTurboAudioAuto::BeginFrame()
 {
 	auto* emu = _console.GetEmulator();
 	if(_deferredProfile && !_console.UsesNesTurboAudio()) {
-		_console._turboAudio.reset(new NesTurboAudio(_console, *_deferredProfile));
+		InstallProfile(*_deferredProfile);
 		_deferredProfile.reset();
 	}
 	if(!emu->GetSettings()->CheckFlag(EmulationFlags::NesAutoAudio)) {
@@ -337,6 +372,16 @@ const NesTurboAudioProfile* NesTurboAudioAuto::LatestProfile() const
 	return _console._turboAudio ? &_console._turboAudio->_profile : nullptr;
 }
 
+void NesTurboAudioAuto::InstallProfile(const NesTurboAudioProfile& profile)
+{
+	auto audio = std::unique_ptr<NesTurboAudio>(new NesTurboAudio(_console, profile));
+	if(auto* previous = _console._turboAudio.get()) {
+		audio->_dmc = previous->_dmc;
+		previous->Reset();
+	}
+	_console._turboAudio = std::move(audio);
+}
+
 bool NesTurboAudioAuto::CollectWorker(bool preservePlayback)
 {
 	if(!_worker.valid()) {
@@ -364,10 +409,7 @@ bool NesTurboAudioAuto::CollectWorker(bool preservePlayback)
 	} else if(preservePlayback && audio && audio->IsActive()) {
 		_deferredProfile = std::move(result.Profile);
 	} else {
-		if(audio) {
-			audio->Reset();
-		}
-		_console._turboAudio.reset(new NesTurboAudio(_console, result.Profile));
+		InstallProfile(result.Profile);
 		_deferredProfile.reset();
 	}
 	_covered = std::move(result.Coverage);
@@ -444,7 +486,7 @@ bool NesTurboAudioAuto::Replay(NesConsole& console, const Window& window, const 
 		input.SetInput(device.get());
 	}
 	controls->RegisterInputProvider(&input);
-	ReplayAudio output(console);
+	ReplayAudio output(console, speed);
 	emu->GetSoundMixer()->RegisterAudioDevice(&output);
 	console.GetMemoryManager()->SetAudioTrace(analysis);
 	uint32_t tonal = 0, compensated = 0;
@@ -472,7 +514,15 @@ bool NesTurboAudioAuto::Replay(NesConsole& console, const Window& window, const 
 			matches = false;
 			break;
 		}
-		if(frame.TonalWrites && !console.GetApu()->IsDmcSamplePlaying()) {
+		bool dmcFallback = profile && console._turboAudio->_dmc.FallingBack;
+		if(profile) {
+			if(const char* error = output.CheckFrame(dmcFallback, frame.TonalWrites)) {
+				MessageManager::Log("[Turbo audio] " + string(error) + " at game frame " + std::to_string(frame.Number));
+				matches = false;
+				break;
+			}
+		}
+		if(frame.TonalWrites && !dmcFallback && !console.GetApu()->IsDmcSamplePlaying()) {
 			++tonal;
 			compensated += console.UsesNesTurboAudio();
 		}

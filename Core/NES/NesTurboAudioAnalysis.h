@@ -25,7 +25,7 @@ private:
 	using Ram = std::array<uint8_t, NesTurboAudioRam::RamSize>;
 	using RamAddresses = std::bitset<NesTurboAudioRam::RamSize>;
 
-	enum class AccessType : uint8_t { ReadRam, WriteRam, WriteApu, Unsupported };
+	enum class AccessType : uint8_t { ReadRam, WriteRam, WriteApu, Unsupported, ReadApuStatus };
 	struct Access
 	{
 		uint16_t Cycle;

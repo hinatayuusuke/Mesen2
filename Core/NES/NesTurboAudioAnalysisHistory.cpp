@@ -209,6 +209,11 @@ bool NesTurboAudioAnalysis::ValidateEvidenceFrame(const Frame& frame, size_t prg
 					return false;
 				}
 				break;
+			case AccessType::ReadApuStatus:
+				if(access.Address != 0x4015) {
+					return false;
+				}
+				break;
 			default:
 				// Only frames that passed verification are saved.
 				return false;
