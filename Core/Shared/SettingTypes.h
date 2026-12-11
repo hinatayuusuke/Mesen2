@@ -12,6 +12,8 @@ enum class EmulationFlags
 	ConsoleMode = 0x10,
 	TestMode = 0x20,
 	OutputToStdout = 0x40,
+	NesAutoAudio = 0x80,
+	NesAudioReplay = 0x100,
 };
 
 enum class ScaleFilterType

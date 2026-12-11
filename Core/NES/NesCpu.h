@@ -826,6 +826,8 @@ public:
 	void Reset(bool softReset, ConsoleRegion region);
 	void Exec();
 	void RunIdleCycles(uint32_t cycles);
+	void RunAudioIdleCycles(uint32_t cycles);
+	void SerializeAudioDmc(Serializer& s);
 
 	NesCpuState& GetState()
 	{ 

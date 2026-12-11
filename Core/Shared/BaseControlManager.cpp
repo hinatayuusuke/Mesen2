@@ -157,14 +157,19 @@ void BaseControlManager::ClearDevices()
 
 void BaseControlManager::UpdateInputState()
 {
-	KeyManager::RefreshKeyState();
+	bool audioReplay = _emu->GetSettings()->CheckFlag(EmulationFlags::NesAudioReplay);
+	if(!audioReplay) {
+		KeyManager::RefreshKeyState();
+	}
 
 	auto lock = _deviceLock.AcquireSafe();
 
 	//string log = "F: " + std::to_string(_emu->GetFrameCount()) + " C:" + std::to_string(_pollCounter) + " ";
 	for(shared_ptr<BaseControlDevice>& device : _controlDevices) {
 		device->ClearState();
-		device->SetStateFromInput();
+		if(!audioReplay) {
+			device->SetStateFromInput();
+		}
 
 		for(size_t i = 0; i < _inputProviders.size(); i++) {
 			IInputProvider* provider = _inputProviders[i];

@@ -25,6 +25,7 @@ namespace Mesen.Config
 		[Reactive] public bool AutomaticallyCheckForUpdates { get; set; } = true;
 		[Reactive] public bool SingleInstance { get; set; } = true;
 		[Reactive] public bool AutoLoadPatches { get; set; } = true;
+		[Reactive] public bool AutomaticTurboAudioAnalysis { get; set; }
 
 		[Reactive] public bool PauseWhenInBackground { get; set; } = false;
 		[Reactive] public bool PauseWhenInMenusAndConfig { get; set; } = false;
@@ -221,6 +222,7 @@ namespace Mesen.Config
 		public void ApplyConfig()
 		{
 			UpdateFonts();
+			EmuApi.SetAutomaticTurboAudioAnalysis(AutomaticTurboAudioAnalysis);
 
 			List<InteropShortcutKeyInfo> shortcutKeys = new List<InteropShortcutKeyInfo>();
 			foreach(ShortcutKeyInfo shortcutInfo in ShortcutKeys) {

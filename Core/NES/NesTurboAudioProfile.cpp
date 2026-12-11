@@ -2,22 +2,13 @@
 #include "NES/NesTurboAudioProfile.h"
 #include "NES/RomData.h"
 #include "NES/Loaders/RomLoader.h"
-#include "Utilities/FolderUtilities.h"
 #include "Utilities/VirtualFile.h"
 #include "Utilities/sha1.h"
-#include <filesystem>
-#include <fstream>
-#include <mutex>
 
 namespace
 {
 	constexpr char SmbPrgHash[] = "FEFA1097449A3A11EBF8C6199E905996C5DC8FBD";
 	constexpr char SmbFdsPrgHash[] = "3634EB60AD0FBC60A07683CDF98CC6A1701B56A0";
-
-	std::filesystem::path ProfilePath(const string& imageHash)
-	{
-		return std::filesystem::u8path(FolderUtilities::GetHomeFolder()) / "TurboAudio" / (imageHash + ".txt");
-	}
 
 	std::optional<NesTurboAudioProfile> Builtin(const RomData& rom, const string& imageHash)
 	{
@@ -196,24 +187,22 @@ std::optional<NesTurboAudioProfile> NesTurboAudioProfile::Find(RomData& rom)
 	if(!CanRecord(rom)) {
 		return builtin;
 	}
-	std::filesystem::path path = ProfilePath(imageHash);
-	std::error_code error;
+	NesTurboAudioStorage storage(imageHash);
 	bool banked = rom.Info.MapperID == 1;
-	if(std::filesystem::file_size(path, error) > (banked ? 131072 : 32768) || error) {
+	if(!storage.IsValid() || storage.Profile().empty() || storage.Profile().size() > (banked ? 131072 : 32768)) {
 		return builtin;
 	}
-	std::ifstream in(path, std::ios::binary);
+	std::istringstream in(storage.Profile());
 	string header;
 	NesTurboAudioProfile profile;
-	profile.FileHash = SHA1::GetHash(in);
-	in.clear();
-	in.seekg(0);
+	profile.FileHash = storage.Generation();
 	uint32_t address, entry, smb;
 	if(!(in >> header >> address >> entry >> smb >> profile.ProgramHash)) {
 		return builtin;
 	}
 	bool buffered = header == "MesenTurboAudio4";
-	bool analyzed = buffered || header == "MesenTurboAudio3";
+	bool dmc = header == "MesenTurboAudio5";
+	bool analyzed = buffered || dmc || header == "MesenTurboAudio3";
 	if((!analyzed && (builtin || header != (banked ? "MesenTurboAudio2" : "MesenTurboAudio1"))) ||
 		(address != 0 && (address < 0x8000 || address > 0xFFFC)) ||
 		entry < 0x8000 || entry > 0xFFFF || smb > 1 || (banked && smb != 0) ||
@@ -227,11 +216,26 @@ std::optional<NesTurboAudioProfile> NesTurboAudioProfile::Find(RomData& rom)
 	profile.Smb = smb != 0;
 	if(analyzed) {
 		profile.Driver = NesTurboAudioDriver::Analyzed;
-		if(!ReadAnalyzed(in, profile, rom.PrgRom.size(), banked) ||
-			(buffered && !ReadOutputBlock(in, profile, rom.PrgRom.size(), banked))) {
+		if(!ReadAnalyzed(in, profile, rom.PrgRom.size(), banked)) {
+			return builtin;
+		}
+		if(dmc) {
+			uint32_t sampleBank, hasOutput;
+			if(!(in >> sampleBank >> hasOutput) || hasOutput > 1 || (sampleBank & 0x3FFF) ||
+				sampleBank >= rom.PrgRom.size() ||
+				(!banked && sampleBank != rom.PrgRom.size() - 0x4000)) {
+				return builtin;
+			}
+			profile.DmcPrgBank = sampleBank;
+			buffered = hasOutput != 0;
+		}
+		if(buffered && !ReadOutputBlock(in, profile, rom.PrgRom.size(), banked)) {
 			return builtin;
 		}
 		profile.EvidenceInvalid = !ReadEvidenceReferences(in, profile);
+		if(dmc && (profile.EvidenceInvalid || profile.Evidence.empty())) {
+			return builtin;
+		}
 		return profile;
 	}
 	if(banked && !ReadBanks(in, profile, rom.PrgRom.size())) {
@@ -268,40 +272,11 @@ TurboAudioResult NesTurboAudioProfile::Register(string filename)
 	return TurboAudioResult::NeedsRecording;
 }
 
-bool NesTurboAudioProfile::Save(const string& imageHash, const string* expectedFileHash)
+bool NesTurboAudioProfile::Save(const string& imageHash, const NesTurboAudioSaveOptions& options)
 {
-	namespace fs = std::filesystem;
-	static std::mutex saveLock;
-	static uint64_t nextTemp = 0;
-	std::lock_guard<std::mutex> lock(saveLock);
-	fs::path path = ProfilePath(imageHash);
-	fs::path temp = path;
-	temp += ".tmp-" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) +
-		"-" + std::to_string(nextTemp++);
-	std::error_code error;
-	fs::create_directories(path.parent_path(), error);
-	if(error) {
-		return false;
-	}
-	auto isCurrentGeneration = [&]() {
-		if(!expectedFileHash) {
-			return true;
-		}
-		bool exists = fs::exists(path, error);
-		if(error || exists != !expectedFileHash->empty()) {
-			return false;
-		}
-		if(!exists) {
-			return true;
-		}
-		std::ifstream current(path, std::ios::binary);
-		return current && fs::file_size(path, error) <= 131072 && !error && SHA1::GetHash(current) == *expectedFileHash;
-	};
-	if(!isCurrentGeneration()) {
-		return false;
-	}
-	std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-	out << (OutputBlock ? "MesenTurboAudio4\n" : Analyzed() ? "MesenTurboAudio3\n" : Banked() ? "MesenTurboAudio2\n" : "MesenTurboAudio1\n")
+	std::ostringstream out;
+	out << (DmcPrgBank ? "MesenTurboAudio5\n" : OutputBlock ? "MesenTurboAudio4\n" :
+		Analyzed() ? "MesenTurboAudio3\n" : Banked() ? "MesenTurboAudio2\n" : "MesenTurboAudio1\n")
 		<< CallAddress << ' ' << Entry << ' ' << Smb << ' ' << ProgramHash << '\n';
 	for(const vector<uint16_t>* addresses : { &Inputs, &Queues }) {
 		out << addresses->size();
@@ -334,6 +309,9 @@ bool NesTurboAudioProfile::Save(const string& imageHash, const string* expectedF
 		}
 		out << '\n';
 	}
+	if(DmcPrgBank) {
+		out << *DmcPrgBank << ' ' << OutputBlock.has_value() << '\n';
+	}
 	if(OutputBlock) {
 		const auto& [start, stop] = *OutputBlock;
 		out << start.first << ' ' << start.second << ' ' << stop.first << ' ' << stop.second << '\n';
@@ -344,21 +322,11 @@ bool NesTurboAudioProfile::Save(const string& imageHash, const string* expectedF
 			out << hash << '\n';
 		}
 	}
-	out.close();
-	if(out && isCurrentGeneration()) {
-		std::ifstream saved(temp, std::ios::binary);
-		if(!saved) {
-			fs::remove(temp, error);
-			return false;
-		}
-		string hash = SHA1::GetHash(saved);
-		saved.close();
-		fs::rename(temp, path, error);
-		if(!error) {
-			FileHash = std::move(hash);
-			return true;
-		}
+	NesTurboAudioStorage storage(imageHash);
+	string generation = storage.Save(out.str(), Evidence, options);
+	if(generation.empty()) {
+		return false;
 	}
-	fs::remove(temp, error);
-	return false;
+	FileHash = std::move(generation);
+	return true;
 }

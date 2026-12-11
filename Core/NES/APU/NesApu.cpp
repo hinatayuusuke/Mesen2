@@ -281,6 +281,11 @@ ConsoleRegion NesApu::GetApuRegion(NesConsole* console)
 	}
 }
 
+bool NesApu::IsDmcSamplePlaying() const
+{
+	return _dmc->IsSamplePlaying();
+}
+
 uint16_t NesApu::GetDmcReadAddress()
 {
 	return _dmc->GetDmcReadAddress();

@@ -42,8 +42,11 @@ public:
 private:
 	friend class NesConsole;
 	friend class NesTurboAudioAnalysis;
+	friend class NesTurboAudioAuto;
 	static constexpr uint32_t ProgramSize = 0x8000;
 	static constexpr uint32_t MaxRoutineCycles = 10000;
+	static constexpr uint8_t DmcQuietFrames = 4;
+	static constexpr uint8_t RepeatedDmcQuietFrames = 32;
 	static constexpr uint16_t CallStubAddress = 0x5000;
 	static constexpr uint16_t CallReturnAddress = CallStubAddress + 3;
 	static constexpr uint16_t ModeAddress = 0x0770;
@@ -63,11 +66,29 @@ private:
 		NesTurboAudioProfile::Routine Stop = {};
 	};
 
-	struct TimedWrite
+	struct TimedApuAccess
 	{
 		uint16_t Cycle;
 		uint16_t Address;
 		uint8_t Value;
+		bool Read = false;
+		uint8_t CompareMask = 0xFF;
+	};
+
+	struct DmcRead
+	{
+		uint32_t PrgOffset;
+		uint8_t Value;
+		bool operator==(const DmcRead& other) const { return PrgOffset == other.PrgOffset && Value == other.Value; }
+	};
+
+	struct DmcPlayback
+	{
+		uint32_t LastBusyFrame = 0;
+		uint8_t QuietFramesRequired = DmcQuietFrames;
+		uint8_t QuietFramesRemaining = 0;
+		bool FallingBack = false;
+		bool Busy = false;
 	};
 
 	using Channels = std::array<uint16_t, 5>;
@@ -89,9 +110,11 @@ private:
 	uint8_t _gameMode = 0;
 	bool _invalidProgram = false;
 	bool _longAudioFrame = false;
+	bool _audioStarted = false;
 	bool _capturedRequest = false;
 	bool _unsupportedAccess = false;
 	bool _sourceRoutineActive = false;
+	DmcPlayback _dmc;
 	unsigned _sourceCallsInFrame = 0;
 	uint16_t _sourceReturnAddress = 0;
 	NesCpuState _sourceCpu;
@@ -108,24 +131,30 @@ private:
 	NesTurboAudioProfile::Routine _sourceBlockStop = {};
 	uint64_t _sourceBlockStartCycle = 0;
 	uint64_t _verificationStart = 0;
-	vector<TimedWrite>* _timedWrites = nullptr;
+	vector<TimedApuAccess>* _timedApuAccesses = nullptr;
+	vector<DmcRead>* _dmcReads = nullptr;
+	uint32_t _dmcBytesPlayed = 0;
 
 	NesTurboAudio(NesConsole& console, const NesTurboAudioProfile& profile);
+	void DeferForDmc();
 	bool StartAudio(bool forPlayback);
 	void CaptureSoundRequests(uint16_t address);
 	void CaptureDriverCall(uint16_t address);
 	bool QueueDriverEvent(const DriverEvent& event);
 	bool IsDriverEntry(uint16_t address) const;
-	bool ExecuteDriverEvent(const DriverEvent& event);
+	bool ExecuteDriverEvent(const DriverEvent& event, uint32_t cycleBudget = MaxRoutineCycles);
 	bool RenderAudioFrame();
 	bool RenderDriverFrame();
 	bool RunSoundRoutine();
-	bool ExecuteDriverCall(uint16_t entry, const NesCpuState& sourceCpu, NesTurboAudioProfile::Routine stop = {});
+	bool ExecuteDriverCall(uint16_t entry, const NesCpuState& sourceCpu, NesTurboAudioProfile::Routine stop = {},
+		uint32_t cycleBudget = MaxRoutineCycles);
 	void FinishAudioFrame(uint32_t usedCycles);
+	void RunAudioIdle(uint32_t cycles);
 	bool CopyInputs(const std::array<uint8_t, NesTurboAudioRam::RamSize>& ram);
 	void ApplyExternalApuWrites(size_t start, size_t end);
 	void OnRead(uint16_t address, uint8_t value, MemoryOperationType operation) override;
 	void OnWrite(uint16_t address, uint8_t value) override;
+	void OnDmcRead(uint16_t address, uint8_t value) override;
 	void GetMemoryRanges(MemoryRanges& ranges) override;
 	uint8_t ReadRam(uint16_t address) override;
 	void WriteRam(uint16_t address, uint8_t value) override;

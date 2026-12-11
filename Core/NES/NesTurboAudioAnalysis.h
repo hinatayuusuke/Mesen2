@@ -1,16 +1,23 @@
 #pragma once
 #include "NES/NesTurboAudio.h"
+#include <atomic>
 #include <bitset>
+#include <functional>
 #include <set>
 
 class NesTurboAudioAnalysis final : public INesAudioTrace
 {
 public:
-	NesTurboAudioAnalysis(NesConsole& console, string imageHash, string programHash, MMC1* mapper);
+	NesTurboAudioAnalysis(NesConsole& console, string imageHash, string programHash, MMC1* mapper,
+		const std::atomic_bool* cancelled = nullptr);
 	void BeginFrame();
 	void EndFrame();
 	void MarkDiscontinuity();
-	TurboAudioResult Finish(NesTurboAudioProfile& profile, const NesTurboAudioProfile* previous = nullptr);
+	// A background caller validates playback before staging evidence and publishes the
+	// profile itself after confirming that its recording session is still current.
+	TurboAudioResult Finish(NesTurboAudioProfile& profile, const NesTurboAudioProfile* previous = nullptr,
+		const std::function<bool(const NesTurboAudioProfile&)>& validatePlayback = {},
+		unique_ptr<NesTurboAudioEvidence>* stagedEvidence = nullptr);
 
 private:
 	class EvidenceBuffer;
@@ -18,7 +25,7 @@ private:
 	using Ram = std::array<uint8_t, NesTurboAudioRam::RamSize>;
 	using RamAddresses = std::bitset<NesTurboAudioRam::RamSize>;
 
-	enum class AccessType : uint8_t { ReadRam, WriteRam, WriteApu, Unsupported };
+	enum class AccessType : uint8_t { ReadRam, WriteRam, WriteApu, Unsupported, ReadApuStatus, DmcRead, DmcActive };
 	struct Access
 	{
 		uint16_t Cycle;
@@ -80,6 +87,7 @@ private:
 	string _imageHash;
 	string _programHash;
 	MMC1* _mapper;
+	const std::atomic_bool* _cancelled;
 	uint8_t* _internalRam;
 	uint8_t* _cartRam;
 
@@ -100,20 +108,23 @@ private:
 
 	void OnRead(uint16_t address, uint8_t value, MemoryOperationType operation) override;
 	void OnWrite(uint16_t address, uint8_t value) override;
+	void OnDmcRead(uint16_t address, uint8_t value) override;
 	void ObserveInstruction(uint16_t address, uint8_t opcode);
 	void CloseCall(Call& call, bool cleanExit);
 	Call StartCall(Routine entry, const NesCpuState& cpu);
 	void ObserveLoopExit(uint16_t address, const NesCpuState& cpu);
 	void Record(AccessType type, uint16_t address, uint8_t value = 0, uint8_t previous = 0, uint32_t prgOffset = UINT32_MAX);
 	bool IsMappedRam(uint16_t address) const;
+	bool IsCancelled() const { return _cancelled && _cancelled->load(); }
 	std::optional<Routine> FindUpdate() const;
+	std::optional<uint32_t> FindDmcPrgBank() const;
 	std::optional<Routine> FindBufferedUpdate(NesTurboAudioProfile& profile) const;
 	vector<const Call*> SelectCalls(const Frame& frame, const NesTurboAudioProfile& profile) const;
 	vector<Routine> FindCommands(const RamAddresses& owned, const NesTurboAudioProfile& profile, bool soundBankOnly) const;
 	void FindInputs(NesTurboAudioProfile& profile) const;
 	bool Verify(NesTurboAudioProfile& profile, size_t previousFrames, Verification& result) const;
 	TurboAudioResult LoadEvidence(const NesTurboAudioProfile& profile, vector<Frame>& history) const;
-	string SaveEvidence(const vector<size_t>& frames);
+	unique_ptr<NesTurboAudioEvidence> SaveEvidence(const vector<size_t>& frames);
 	void SerializeEvidenceFrame(EvidenceBuffer& buffer, Frame& frame, bool newSegment) const;
 	bool ValidateEvidenceFrame(const Frame& frame, size_t prgSize) const;
 	static size_t TraceSize(const Frame& frame);

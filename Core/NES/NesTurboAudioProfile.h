@@ -1,5 +1,6 @@
 #pragma once
 #include "pch.h"
+#include "NES/NesTurboAudioStorage.h"
 #include <optional>
 #include <array>
 
@@ -62,6 +63,7 @@ struct NesTurboAudioProfile
 	uint32_t VerifiedFrames = 0;
 	uint32_t VerifiedSegments = 0;
 	std::optional<InlineBlock> OutputBlock = {};
+	std::optional<uint32_t> DmcPrgBank = {};
 	vector<string> Evidence = {};
 	bool ProtectLegacy = false;
 	bool EvidenceInvalid = false;
@@ -75,5 +77,5 @@ struct NesTurboAudioProfile
 	static TurboAudioResult Register(string filename);
 	static bool CanRecord(const RomData& rom);
 	static string ProgramImageHash(RomData& rom);
-	bool Save(const string& imageHash, const string* expectedFileHash = nullptr);
+	bool Save(const string& imageHash, const NesTurboAudioSaveOptions& options = {});
 };

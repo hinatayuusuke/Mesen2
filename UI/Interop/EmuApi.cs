@@ -72,6 +72,7 @@ namespace Mesen.Interop
 		[DllImport(DllPath)] public static extern TurboAudioResult BeginTurboAudioAnalysis();
 		[DllImport(DllPath)] public static extern TurboAudioResult FinishTurboAudioAnalysis();
 		[DllImport(DllPath)] public static extern void CancelTurboAudioAnalysis();
+		[DllImport(DllPath)] public static extern void SetAutomaticTurboAudioAnalysis([MarshalAs(UnmanagedType.I1)] bool enabled);
 
 		[DllImport(DllPath, EntryPoint = "GetRomInfo")] private static extern void GetRomInfoWrapper(out InteropRomInfo romInfo);
 		public static RomInfo GetRomInfo()

@@ -146,6 +146,11 @@ extern "C" {
 		return NesTurboAudioProfile::Register(filename);
 	}
 
+	DllExport void __stdcall SetAutomaticTurboAudioAnalysis(bool enabled)
+	{
+		_emu->SetNesAutoAudio(enabled);
+	}
+
 	DllExport TurboAudioResult __stdcall BeginTurboAudioAnalysis()
 	{
 		auto lock = _emu->AcquireLock();

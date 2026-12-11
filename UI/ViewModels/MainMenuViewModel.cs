@@ -734,41 +734,16 @@ namespace Mesen.ViewModels
 			};
 		}
 
-		private MainMenuAction GetTurboAudioMenu(MainWindow wnd)
+		private MainMenuAction GetTurboAudioMenu()
 		{
-			bool IsNesRunning() => IsGameRunning && MainWindow.RomInfo.ConsoleType == ConsoleType.Nes;
-
 			return new MainMenuAction() {
-				CustomText = ResourceHelper.GetMessage("TurboAudioMenu"),
-				SubActions = new List<object>() {
-					new MainMenuAction() {
-						CustomText = ResourceHelper.GetMessage("TurboAudioSelectRom"),
-						OnClick = async () => {
-							string? filename = await FileDialogHelper.OpenFile(null, wnd, "nes", "fds");
-							if(filename == null) {
-								return;
-							}
-							TurboAudioResult result = await Task.Run(() => EmuApi.RegisterTurboAudioRom(filename));
-							if(result == TurboAudioResult.NeedsRecording) {
-								if(await MesenMsgBox.Show(wnd, "TurboAudioNeedsRecording", MessageBoxButtons.OKCancel, MessageBoxIcon.Info) == DialogResult.OK) {
-									LoadRomHelper.LoadRom(filename);
-								}
-							} else {
-								await MesenMsgBox.Show(wnd, "TurboAudio" + result, MessageBoxButtons.OK, MessageBoxIcon.Info);
-							}
-						}
-					},
-					new MainMenuAction(EmulatorShortcut.BeginTurboAudioAnalysis) {
-						CustomText = ResourceHelper.GetMessage("TurboAudioStartRecording")
-					},
-					new MainMenuAction(EmulatorShortcut.FinishTurboAudioAnalysis) {
-						CustomText = ResourceHelper.GetMessage("TurboAudioFinishRecording")
-					},
-					new MainMenuAction() {
-						CustomText = ResourceHelper.GetMessage("TurboAudioCancelRecording"),
-						IsEnabled = IsNesRunning,
-						OnClick = EmuApi.CancelTurboAudioAnalysis
-					}
+				CustomText = ResourceHelper.GetMessage("TurboAudioAutomaticAnalysis"),
+				IsSelected = () => ConfigManager.Config.Preferences.AutomaticTurboAudioAnalysis,
+				OnClick = () => {
+					PreferencesConfig preferences = ConfigManager.Config.Preferences;
+					preferences.AutomaticTurboAudioAnalysis = !preferences.AutomaticTurboAudioAnalysis;
+					EmuApi.SetAutomaticTurboAudioAnalysis(preferences.AutomaticTurboAudioAnalysis);
+					ConfigManager.Config.Save();
 				}
 			};
 		}
@@ -799,7 +774,7 @@ namespace Mesen.ViewModels
 
 				GetSoundRecorderMenu(wnd),
 				GetVideoRecorderMenu(wnd),
-				GetTurboAudioMenu(wnd),
+				GetTurboAudioMenu(),
 
 				new ContextMenuSeparator() {
 					IsVisible = () => MainWindow.RomInfo.ConsoleType == ConsoleType.Nes
