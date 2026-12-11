@@ -25,7 +25,7 @@ private:
 	using Ram = std::array<uint8_t, NesTurboAudioRam::RamSize>;
 	using RamAddresses = std::bitset<NesTurboAudioRam::RamSize>;
 
-	enum class AccessType : uint8_t { ReadRam, WriteRam, WriteApu, Unsupported, ReadApuStatus };
+	enum class AccessType : uint8_t { ReadRam, WriteRam, WriteApu, Unsupported, ReadApuStatus, DmcRead, DmcActive };
 	struct Access
 	{
 		uint16_t Cycle;
@@ -108,6 +108,7 @@ private:
 
 	void OnRead(uint16_t address, uint8_t value, MemoryOperationType operation) override;
 	void OnWrite(uint16_t address, uint8_t value) override;
+	void OnDmcRead(uint16_t address, uint8_t value) override;
 	void ObserveInstruction(uint16_t address, uint8_t opcode);
 	void CloseCall(Call& call, bool cleanExit);
 	Call StartCall(Routine entry, const NesCpuState& cpu);
@@ -116,6 +117,7 @@ private:
 	bool IsMappedRam(uint16_t address) const;
 	bool IsCancelled() const { return _cancelled && _cancelled->load(); }
 	std::optional<Routine> FindUpdate() const;
+	std::optional<uint32_t> FindDmcPrgBank() const;
 	std::optional<Routine> FindBufferedUpdate(NesTurboAudioProfile& profile) const;
 	vector<const Call*> SelectCalls(const Frame& frame, const NesTurboAudioProfile& profile) const;
 	vector<Routine> FindCommands(const RamAddresses& owned, const NesTurboAudioProfile& profile, bool soundBankOnly) const;

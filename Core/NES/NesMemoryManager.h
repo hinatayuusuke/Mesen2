@@ -18,6 +18,7 @@ class INesAudioTrace
 public:
 	virtual void OnRead(uint16_t address, uint8_t value, MemoryOperationType operation) = 0;
 	virtual void OnWrite(uint16_t address, uint8_t value) = 0;
+	virtual void OnDmcRead(uint16_t address, uint8_t value) {}
 protected:
 	~INesAudioTrace() = default;
 };
@@ -64,6 +65,12 @@ public:
 
 	uint8_t* GetInternalRam();
 	void SetAudioTrace(INesAudioTrace* trace) { _audioTrace = trace; }
+	void TraceDmcRead(uint16_t address, uint8_t value)
+	{
+		if(_audioTrace) {
+			_audioTrace->OnDmcRead(address, value);
+		}
+	}
 
 	uint8_t Read(uint16_t addr, MemoryOperationType operationType = MemoryOperationType::Read);
 	void Write(uint16_t addr, uint8_t value, MemoryOperationType operationType);

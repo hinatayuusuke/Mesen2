@@ -30,7 +30,7 @@ namespace
 			(!a.OutputBlock || (a.OutputBlock->Start == b.OutputBlock->Start && a.OutputBlock->End == b.OutputBlock->End));
 		return a.Entry == b.Entry && a.EntryOffset == b.EntryOffset && a.Banks == b.Banks &&
 			a.Inputs == b.Inputs && a.Commands == b.Commands && a.DirectWrites == b.DirectWrites &&
-			a.SharedRam == b.SharedRam && sameOutput;
+			a.SharedRam == b.SharedRam && a.DmcPrgBank == b.DmcPrgBank && sameOutput;
 	}
 
 	class ReplayInput final : public IInputProvider
@@ -58,18 +58,24 @@ namespace
 		ReplayAudio(NesConsole& console, uint32_t speed) : _console(console), _framesPerBuffer((speed + 99) / 100) {}
 		uint32_t CompensatedSamples = 0;
 		bool Audible = false;
+		bool SteadySampleRate = true;
 
-		void PlayBuffer(int16_t* pcm, uint32_t samples, uint32_t, bool stereo) override
+		void PlayBuffer(int16_t* pcm, uint32_t samples, uint32_t sampleRate, bool stereo) override
 		{
 			if(_console.UsesNesTurboAudio()) {
 				CompensatedSamples += samples;
 				Audible |= std::any_of(pcm, pcm + (stereo ? 2 : 1) * samples, [](int16_t sample) { return sample != 0; });
+				// The isolated APU emits one NTSC audio frame per callback.
+				SteadySampleRate &= std::abs(int64_t(samples) * 60 - sampleRate) <= sampleRate / 50;
 			}
 		}
 
-		const char* CheckFrame(bool dmcFallback, bool tonal)
+		const char* CheckFrame(bool dmcFallback, bool tonal, bool dmcPlayback)
 		{
 			const uint32_t stops = std::exchange(_stops, 0);
+			if(dmcPlayback && (dmcFallback || (stops && _previousSamples))) {
+				return "DMC-capable compensation interrupted the audio stream";
+			}
 			if(dmcFallback) {
 				_waitingForResume = true;
 				_resumeFrames = 0;
@@ -251,6 +257,12 @@ void NesTurboAudioAuto::ObserveWrite(uint16_t address, uint8_t value)
 	if(NesTurboAudio::IsApuWrite(address)) {
 		HashWrite(_frame.AudioHash, _console.GetMasterClock(), address, value);
 		_frame.TonalWrites |= address <= 0x400f;
+		if(address == 0x4015 && (value & 0x10)) {
+			_frame.DmcWrites = true;
+			if(_console._turboAudio && !_console._turboAudio->_profile.DmcPrgBank) {
+				RecordKey(DmcUpgrade);
+			}
+		}
 		if(address >= 0x4000 && address <= 0x400f && (address & 3) == 3) {
 			_frame.KeyedChannels |= 1 << ((address - 0x4000) >> 2);
 		}
@@ -402,6 +414,7 @@ bool NesTurboAudioAuto::CollectWorker(bool preservePlayback)
 	}
 
 	_coverageHash = result.Profile.FileHash;
+	const bool verifiedDmc = result.Profile.DmcPrgBank.has_value();
 	auto* audio = _console._turboAudio.get();
 	if(audio && !audio->_invalidProgram && SamePlayback(audio->_profile, result.Profile)) {
 		audio->_profile = std::move(result.Profile);
@@ -413,7 +426,9 @@ bool NesTurboAudioAuto::CollectWorker(bool preservePlayback)
 		_deferredProfile.reset();
 	}
 	_covered = std::move(result.Coverage);
-	MessageManager::Log("[Turbo audio] Automatic profile verified at 3x and 4x");
+	MessageManager::Log(verifiedDmc ?
+		"[Turbo audio] Automatic DMC profile verified at 2x, 3x and 4x" :
+		"[Turbo audio] Automatic profile verified at 3x and 4x");
 	if(result.Status == TurboAudioResult::Registered) {
 		MessageManager::DisplayMessage("TurboAudioMenu", "TurboAudioAutoReady");
 	}
@@ -490,6 +505,8 @@ bool NesTurboAudioAuto::Replay(NesConsole& console, const Window& window, const 
 	emu->GetSoundMixer()->RegisterAudioDevice(&output);
 	console.GetMemoryManager()->SetAudioTrace(analysis);
 	uint32_t tonal = 0, compensated = 0;
+	bool dmcPlayback = profile && profile->DmcPrgBank.has_value();
+	bool dmcExpected = false;
 	bool matches = true;
 	for(const auto& frame : window.Frames) {
 		if(cancelled.load() || emu->GetFrameCount() != frame.Number) {
@@ -516,13 +533,15 @@ bool NesTurboAudioAuto::Replay(NesConsole& console, const Window& window, const 
 		}
 		bool dmcFallback = profile && console._turboAudio->_dmc.FallingBack;
 		if(profile) {
-			if(const char* error = output.CheckFrame(dmcFallback, frame.TonalWrites)) {
+			if(const char* error = output.CheckFrame(dmcFallback, frame.TonalWrites, dmcPlayback)) {
 				MessageManager::Log("[Turbo audio] " + string(error) + " at game frame " + std::to_string(frame.Number));
 				matches = false;
 				break;
 			}
 		}
-		if(frame.TonalWrites && !dmcFallback && !console.GetApu()->IsDmcSamplePlaying()) {
+		dmcExpected |= frame.DmcWrites;
+		if((frame.TonalWrites || (dmcPlayback && frame.DmcWrites)) && !dmcFallback &&
+			(dmcPlayback || !console.GetApu()->IsDmcSamplePlaying())) {
 			++tonal;
 			compensated += console.UsesNesTurboAudio();
 		}
@@ -530,7 +549,9 @@ bool NesTurboAudioAuto::Replay(NesConsole& console, const Window& window, const 
 	console.GetMemoryManager()->SetAudioTrace(nullptr);
 	controls->UnregisterInputProvider(&input);
 	emu->GetSoundMixer()->RegisterAudioDevice(nullptr);
-	return matches && (!profile || (tonal && compensated * 5 >= tonal * 4 && output.Audible &&
+	return matches && (!dmcPlayback ||
+		(output.SteadySampleRate && (!dmcExpected || console._turboAudio->_dmcBytesPlayed != 0))) &&
+		(!profile || (tonal && compensated * 5 >= tonal * 4 && output.Audible &&
 		output.CompensatedSamples >= 400));
 }
 
@@ -556,7 +577,10 @@ NesTurboAudioAuto::Result NesTurboAudioAuto::Analyze(VirtualFile rom, shared_ptr
 			return result;
 		}
 		auto verifyPlayback = [&](const NesTurboAudioProfile& profile) {
-			for(uint32_t speed : { 300u, 400u }) {
+			for(uint32_t speed : { 200u, 300u, 400u }) {
+				if(speed == 200 && !profile.DmcPrgBank) {
+					continue;
+				}
 				if(!Replay(console, window, cancelled, nullptr, &profile, speed)) {
 					MessageManager::Log("[Turbo audio] Automatic playback verification failed at " + std::to_string(speed) + "%");
 					return false;
@@ -568,7 +592,7 @@ NesTurboAudioAuto::Result NesTurboAudioAuto::Analyze(VirtualFile rom, shared_ptr
 		result.Status = analysis.Finish(result.Profile, previous ? &*previous : nullptr, verifyPlayback, &evidence);
 		if(result.Status == TurboAudioResult::Registered || result.Status == TurboAudioResult::Extended) {
 			for(auto key : window.Keys) {
-				if(key != PlaybackFailure && coverage.size() < MaxKeys) {
+				if(key != PlaybackFailure && (key != DmcUpgrade || result.Profile.DmcPrgBank) && coverage.size() < MaxKeys) {
 					coverage.insert(key);
 				}
 			}

@@ -35,12 +35,14 @@ private:
 	static constexpr size_t MaxKeys = NesTurboAudioStorage::MaxCoverageKeys;
 	static constexpr uint64_t InitialHash = 0xcbf29ce484222325;
 	static constexpr uint64_t PlaybackFailure = 1ull << 60;
+	static constexpr uint64_t DmcUpgrade = 1ull << 59;
 
 	struct Frame
 	{
 		uint32_t Number = 0;
 		uint64_t AudioHash = InitialHash;
 		bool TonalWrites = false;
+		bool DmcWrites = false;
 		uint8_t KeyedChannels = 0;
 		vector<ControllerData> Inputs;
 		vector<uint64_t> Keys;

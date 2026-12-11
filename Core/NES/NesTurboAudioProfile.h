@@ -63,6 +63,7 @@ struct NesTurboAudioProfile
 	uint32_t VerifiedFrames = 0;
 	uint32_t VerifiedSegments = 0;
 	std::optional<InlineBlock> OutputBlock = {};
+	std::optional<uint32_t> DmcPrgBank = {};
 	vector<string> Evidence = {};
 	bool ProtectLegacy = false;
 	bool EvidenceInvalid = false;

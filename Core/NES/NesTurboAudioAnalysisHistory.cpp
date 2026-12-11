@@ -214,6 +214,17 @@ bool NesTurboAudioAnalysis::ValidateEvidenceFrame(const Frame& frame, size_t prg
 					return false;
 				}
 				break;
+			case AccessType::DmcRead:
+				if(access.Address < 0xC000 || access.PrgOffset >= prgSize ||
+					(access.Address & 0x3FFFu) != (access.PrgOffset & 0x3FFFu)) {
+					return false;
+				}
+				break;
+			case AccessType::DmcActive:
+				if(access.Address != 0x4015 || access.Cycle != 0) {
+					return false;
+				}
+				break;
 			default:
 				// Only frames that passed verification are saved.
 				return false;
