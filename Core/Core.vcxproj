@@ -938,7 +938,11 @@
     <ClCompile Include="NES\NesTurboAudioAnalysis.cpp" />
     <ClCompile Include="NES\NesTurboAudioAnalysisHistory.cpp" />
     <ClCompile Include="NES\NesTurboAudioProfile.cpp" />
-    <ClCompile Include="NES\NesTurboAudioStorage.cpp" />
+    <ClCompile Include="NES\NesTurboAudioStorage.cpp">
+      <!-- Windows SDK headers need language extensions; the /Za PCH cannot be reused. -->
+      <DisableLanguageExtensions>false</DisableLanguageExtensions>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="Shared\CdReader.cpp" />
     <ClCompile Include="Shared\DebuggerRequest.cpp" />
     <ClCompile Include="Shared\HistoryViewer.cpp" />
