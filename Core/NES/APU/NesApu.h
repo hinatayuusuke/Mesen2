@@ -72,6 +72,7 @@ public:
 	void SetApuStatus(bool enabled);
 	bool IsApuEnabled();
 	static ConsoleRegion GetApuRegion(NesConsole* console);
+	bool IsDmcSamplePlaying() const;
 	uint16_t GetDmcReadAddress();
 	void SetDmcReadBuffer(uint8_t value);
 	void SetNeedToRun();

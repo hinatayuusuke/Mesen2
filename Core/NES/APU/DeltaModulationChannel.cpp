@@ -179,6 +179,12 @@ bool DeltaModulationChannel::GetStatus()
 	return _bytesRemaining > 0;
 }
 
+bool DeltaModulationChannel::IsSamplePlaying() const
+{
+	// The last byte can still be buffered or shifting out after the DMA completes.
+	return _bytesRemaining != 0 || !_bufferEmpty || !_silenceFlag;
+}
+
 void DeltaModulationChannel::GetMemoryRanges(MemoryRanges &ranges)
 {
 	ranges.AddHandler(MemoryOperation::Write, 0x4010, 0x4013);

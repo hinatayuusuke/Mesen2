@@ -128,10 +128,15 @@ void NesTurboAudio::BeginFrame()
 		!emu->GetRewindManager()->IsRewinding() &&
 		!emu->GetSoundMixer()->IsRecording() &&
 		!emu->GetVideoRenderer()->IsRecording()) {
-		_frameSpeed = speed;
-	} else {
-		Reset();
+		if(_invalidProgram) {
+			return;
+		}
+		if(_profile.Smb || !_console.GetApu()->IsDmcSamplePlaying()) {
+			_frameSpeed = speed;
+			return;
+		}
 	}
+	Reset();
 }
 
 bool NesTurboAudio::StartAudio(bool forPlayback)
@@ -400,7 +405,18 @@ void NesTurboAudio::CaptureSoundRequests(uint16_t address)
 
 void NesTurboAudio::ObserveSourceWrite(uint16_t address, uint8_t value)
 {
-	if(_profile.Analyzed() && _audioConsole && !_insideDriverCall && IsDriverRam(address, _profile.Banked())) {
+	if(_profile.Smb || _frameSpeed == 0 || _invalidProgram) {
+		return;
+	}
+	if(address == 0x4015 && (value & 0x10)) {
+		// Let the live APU finish the sample before starting a new replay from its state.
+		Reset();
+		return;
+	}
+	if(!_audioConsole) {
+		return;
+	}
+	if(_profile.Analyzed() && !_insideDriverCall && IsDriverRam(address, _profile.Banked())) {
 		if(address >= 0x6000 && _console.GetMapper()->GetAbsoluteAddress(address).Address < 0) {
 			return;
 		}
@@ -410,14 +426,11 @@ void NesTurboAudio::ObserveSourceWrite(uint16_t address, uint8_t value)
 		}
 		return;
 	}
-	if(_profile.Smb || !_audioConsole || !IsApuWrite(address)) {
+	if(!IsApuWrite(address)) {
 		return;
 	}
 	if(_profile.ReplaysCommands()) {
-		if(address == 0x4015 && (value & 0x10)) {
-			Reset();
-			_invalidProgram = true;
-		} else if(!_insideDriverCall) {
+		if(!_insideDriverCall) {
 			if(_profile.Analyzed() && (_sourceInstruction < 0x8000 ||
 				!std::binary_search(_profile.DirectWrites.begin(), _profile.DirectWrites.end(),
 					NesTurboAudioProfile::Routine{ address, static_cast<uint32_t>(_console.GetMapper()->GetAbsoluteAddress(_sourceInstruction).Address) }))) {
@@ -430,8 +443,7 @@ void NesTurboAudio::ObserveSourceWrite(uint16_t address, uint8_t value)
 	}
 	uint8_t stackPointer = _console.GetCpu()->GetState().SP;
 	bool outsideRoutine = _profile.Banked() ? !_sourceRoutineActive : _sourceCallsInFrame == 0 || stackPointer >= _sourceCpu.SP;
-	if((outsideRoutine && !_profile.Banked()) ||
-		(address == 0x4015 && (value & 0x10)) || _externalApuWrites.size() >= 512) {
+	if((outsideRoutine && !_profile.Banked()) || _externalApuWrites.size() >= 512) {
 		Reset();
 		_invalidProgram = true;
 	} else if(outsideRoutine) {
