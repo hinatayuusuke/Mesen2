@@ -103,6 +103,7 @@ public:
 	TurboAudioResult BeginTurboAudioAnalysis();
 	TurboAudioResult FinishTurboAudioAnalysis();
 	void CancelTurboAudioAnalysis();
+	void SetAutomaticTurboAudioAnalysis(bool enabled);
 
 	Epsm* GetEpsm();
 

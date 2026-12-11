@@ -172,6 +172,19 @@ void NesConsole::CancelTurboAudioAnalysis()
 	}
 }
 
+void NesConsole::SetAutomaticTurboAudioAnalysis(bool enabled)
+{
+	if(!_turboAudioAuto) {
+		return;
+	}
+	if(enabled) {
+		_controlManager->RegisterInputRecorder(_turboAudioAuto.get());
+	} else {
+		_controlManager->UnregisterInputRecorder(_turboAudioAuto.get());
+		_turboAudioAuto->Suspend();
+	}
+}
+
 Epsm* NesConsole::GetEpsm()
 {
 	return _mapper->GetEpsm();
@@ -338,10 +351,11 @@ LoadRomResult NesConsole::LoadRom(VirtualFile& romFile)
 				(romData.Info.MapperID != 1 || NesTurboAudio::GetMmc1(*this))) {
 				_turboAudioImageHash = SHA1::GetHash(romData.RawData);
 				_turboAudioProgramHash = NesTurboAudioProfile::ProgramImageHash(romData);
-				if(_emu->GetSettings()->CheckFlag(EmulationFlags::NesAutoAudio) &&
-					(!_turboAudio || _turboAudio->_profile.Analyzed())) {
+				if(!audioReplay && (!_turboAudio || _turboAudio->_profile.Analyzed())) {
 					_turboAudioAuto.reset(new NesTurboAudioAuto(*this, romData.RawData, romFile.GetFileName()));
-					_controlManager->RegisterInputRecorder(_turboAudioAuto.get());
+					if(_emu->GetSettings()->CheckFlag(EmulationFlags::NesAutoAudio)) {
+						SetAutomaticTurboAudioAnalysis(true);
+					}
 				}
 			}
 		}

@@ -101,10 +101,31 @@ void NesTurboAudioAuto::Interrupt()
 	if(_cancelled) {
 		_cancelled->store(true);
 	}
+	if(_console.GetEmulator()->GetSettings()->CheckFlag(EmulationFlags::NesAutoAudio)) {
+		_queued.reset();
+		_suspendedWindow.reset();
+	}
+	ClearCapture();
+}
+
+void NesTurboAudioAuto::Suspend()
+{
+	// This poll is the cutoff. A result arriving after it must wait until a
+	// new verification is run after the user enables analysis again.
+	if(!CollectWorker(true) && !_cancelled->exchange(true)) {
+		_suspendedWindow = _activeWindow;
+	}
+	if(_eventFrame && !_queued) {
+		QueueWindow();
+	}
+	ClearCapture();
+}
+
+void NesTurboAudioAuto::ClearCapture()
+{
 	_recording = false;
 	_checkpoints.clear();
 	_frames.clear();
-	_queued.reset();
 	_eventFrame.reset();
 	_lastAttempt.clear();
 	_sharedWriters.clear();
@@ -114,9 +135,15 @@ void NesTurboAudioAuto::Interrupt()
 void NesTurboAudioAuto::BeginFrame()
 {
 	auto* emu = _console.GetEmulator();
+	if(_deferredProfile && !_console.UsesNesTurboAudio()) {
+		_console._turboAudio.reset(new NesTurboAudio(_console, *_deferredProfile));
+		_deferredProfile.reset();
+	}
+	if(!emu->GetSettings()->CheckFlag(EmulationFlags::NesAutoAudio)) {
+		return;
+	}
 	const auto& config = _console.GetNesConfig();
-	if(!emu->GetSettings()->CheckFlag(EmulationFlags::NesAutoAudio) ||
-		_console._turboAudioAnalysis || _console.GetRegion() != ConsoleRegion::Ntsc ||
+	if(_console._turboAudioAnalysis || _console.GetRegion() != ConsoleRegion::Ntsc ||
 		emu->IsRunAheadFrame() || emu->GetSettings()->GetEmulationConfig().RunAheadFrames != 0 ||
 		emu->GetRewindManager()->IsRewinding() || emu->GetCheatManager()->HasCheats<CpuType::Nes>() ||
 		emu->IsDebugging() || emu->GetSoundMixer()->IsRecording() || emu->GetVideoRenderer()->IsRecording() ||
@@ -304,59 +331,86 @@ void NesTurboAudioAuto::QueueWindow()
 	_queued = std::move(window);
 }
 
+const NesTurboAudioProfile* NesTurboAudioAuto::LatestProfile() const
+{
+	if(_deferredProfile) {
+		return &*_deferredProfile;
+	}
+	return _console._turboAudio ? &_console._turboAudio->_profile : nullptr;
+}
+
+bool NesTurboAudioAuto::CollectWorker(bool preservePlayback)
+{
+	if(!_worker.valid()) {
+		return true;
+	}
+	if(_worker.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+		return false;
+	}
+	auto result = _worker.get();
+	_activeWindow.reset();
+	const auto* previous = LatestProfile();
+	if(_cancelled->load() || result.PreviousHash != (previous ? previous->FileHash : string{})) {
+		return true;
+	}
+	_historyFull = result.Status == TurboAudioResult::VerificationHistoryFull;
+	if((result.Status != TurboAudioResult::Registered && result.Status != TurboAudioResult::Extended) ||
+		!result.Profile.Save(_console._turboAudioImageHash, &result.PreviousHash)) {
+		return true;
+	}
+
+	_coverageHash = result.Profile.FileHash;
+	auto* audio = _console._turboAudio.get();
+	if(audio && !audio->_invalidProgram && SamePlayback(audio->_profile, result.Profile)) {
+		audio->_profile = std::move(result.Profile);
+		_deferredProfile.reset();
+	} else if(preservePlayback && audio && audio->IsActive()) {
+		_deferredProfile = std::move(result.Profile);
+	} else {
+		if(audio) {
+			audio->Reset();
+		}
+		_console._turboAudio.reset(new NesTurboAudio(_console, result.Profile));
+		_deferredProfile.reset();
+	}
+	for(auto key : result.Keys) {
+		if(key != PlaybackFailure && _covered.size() < MaxKeys) {
+			_covered.insert(key);
+		}
+	}
+	SaveCoverage();
+	MessageManager::Log("[Turbo audio] Automatic profile verified at 3x and 4x");
+	if(result.Status == TurboAudioResult::Registered) {
+		MessageManager::DisplayMessage("TurboAudioMenu", "TurboAudioAutoReady");
+	}
+	return true;
+}
+
 void NesTurboAudioAuto::UpdateWorker()
 {
-	auto* audio = _console._turboAudio.get();
-	const string hash = audio ? audio->_profile.FileHash : string{};
+	const auto* previous = LatestProfile();
+	const string hash = previous ? previous->FileHash : string{};
 	if(_coverageHash != hash) {
 		LoadCoverage(hash);
 	}
-	if(_worker.valid()) {
-		if(_worker.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-			return;
-		}
-		auto result = _worker.get();
-		if(!_cancelled->load() && result.PreviousHash == hash) {
-			_historyFull = result.Status == TurboAudioResult::VerificationHistoryFull;
-			if((result.Status == TurboAudioResult::Registered || result.Status == TurboAudioResult::Extended) &&
-				result.Profile.Save(_console._turboAudioImageHash, &result.PreviousHash)) {
-				if(audio && !audio->_invalidProgram && SamePlayback(audio->_profile, result.Profile)) {
-					audio->_profile = result.Profile;
-				} else {
-					if(audio) {
-						audio->Reset();
-					}
-					_console._turboAudio.reset(new NesTurboAudio(_console, result.Profile));
-				}
-				_coverageHash = result.Profile.FileHash;
-				for(auto key : result.Keys) {
-					if(key != PlaybackFailure && _covered.size() < MaxKeys) {
-						_covered.insert(key);
-					}
-				}
-				SaveCoverage();
-				MessageManager::Log("[Turbo audio] Automatic profile verified at 3x and 4x");
-				if(result.Status == TurboAudioResult::Registered) {
-					MessageManager::DisplayMessage("TurboAudioMenu", "TurboAudioAutoReady");
-				}
-				return;
-			}
-		}
+	if(!CollectWorker(false) || _historyFull) {
+		return;
 	}
-	if(_queued && !_historyFull) {
-		std::optional<NesTurboAudioProfile> previous;
-		if(audio) {
-			previous = audio->_profile;
-		}
-		bool hasNovelty = std::any_of(_queued->Keys.begin(), _queued->Keys.end(), [this](auto key) {
-			return key == PlaybackFailure || !_covered.count(key);
-		});
-		if(hasNovelty) {
-			_cancelled = std::make_shared<std::atomic_bool>(false);
-			_worker = std::async(std::launch::async, Analyze, _rom, std::move(*_queued), std::move(previous), _cancelled);
-		}
+	auto window = std::move(_suspendedWindow);
+	if(!window && _queued) {
+		window = std::make_shared<Window>(std::move(*_queued));
 		_queued.reset();
 	}
+	if(!window || std::none_of(window->Keys.begin(), window->Keys.end(), [this](auto key) {
+		return key == PlaybackFailure || !_covered.count(key);
+	})) {
+		return;
+	}
+	previous = LatestProfile();
+	_activeWindow = std::move(window);
+	_cancelled = std::make_shared<std::atomic_bool>(false);
+	_worker = std::async(std::launch::async, Analyze, _rom, _activeWindow,
+		previous ? std::optional<NesTurboAudioProfile>(*previous) : std::nullopt, _cancelled);
 }
 
 void NesTurboAudioAuto::LoadCoverage(const string& hash)
@@ -472,12 +526,13 @@ bool NesTurboAudioAuto::Replay(NesConsole& console, const Window& window, const 
 		output.CompensatedSamples >= 400));
 }
 
-NesTurboAudioAuto::Result NesTurboAudioAuto::Analyze(VirtualFile rom, Window window, std::optional<NesTurboAudioProfile> previous,
+NesTurboAudioAuto::Result NesTurboAudioAuto::Analyze(VirtualFile rom, shared_ptr<const Window> recording, std::optional<NesTurboAudioProfile> previous,
 	const shared_ptr<std::atomic_bool>& cancelled)
 {
+	const Window& window = *recording;
 	Result result;
 	result.PreviousHash = previous ? previous->FileHash : string{};
-	result.Keys = std::move(window.Keys);
+	result.Keys = window.Keys;
 	try {
 		MessageManager::Log("[Turbo audio] Checking frames " + std::to_string(window.Start.Number) + " through " +
 			std::to_string(window.Frames.back().Number));

@@ -87,7 +87,6 @@ void Emulator::Initialize(bool enableShortcuts)
 {
 	_systemActionManager.reset(new SystemActionManager(this));
 	if(enableShortcuts) {
-		_settings->SetFlag(EmulationFlags::NesAutoAudio);
 		_shortcutKeyHandler.reset(new ShortcutKeyHandler(this));
 		_notificationManager->RegisterNotificationListener(_shortcutKeyHandler);
 	}
@@ -382,6 +381,18 @@ bool Emulator::LoadRom(VirtualFile romFile, VirtualFile patchFile, bool stopRom,
 	}
 
 	return result;
+}
+
+void Emulator::SetNesAutoAudio(bool enabled)
+{
+	auto lock = AcquireLock();
+	if(_settings->CheckFlag(EmulationFlags::NesAutoAudio) == enabled) {
+		return;
+	}
+	_settings->SetFlagState(EmulationFlags::NesAutoAudio, enabled);
+	if(auto* nes = dynamic_cast<NesConsole*>(GetConsoleUnsafe())) {
+		nes->SetAutomaticTurboAudioAnalysis(enabled);
+	}
 }
 
 bool Emulator::LoadNesAudioReplay(VirtualFile romFile, const NesConfig& config)

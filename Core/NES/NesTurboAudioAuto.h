@@ -21,6 +21,7 @@ public:
 	void BeginFrame();
 	void EndFrame();
 	void Interrupt();
+	void Suspend();
 	void ObserveInstruction(uint16_t address);
 	void ObserveWrite(uint16_t address, uint8_t value);
 	void RecordInput(vector<shared_ptr<BaseControlDevice>> devices) override;
@@ -77,8 +78,11 @@ private:
 	bool _recording = false;
 	std::optional<uint32_t> _eventFrame;
 	std::optional<Window> _queued;
+	shared_ptr<const Window> _activeWindow;
+	shared_ptr<const Window> _suspendedWindow;
 	std::future<Result> _worker;
 	shared_ptr<std::atomic_bool> _cancelled;
+	std::optional<NesTurboAudioProfile> _deferredProfile;
 	string _coverageHash;
 	std::set<uint64_t> _covered;
 	std::set<uint32_t> _sharedWriters;
@@ -88,12 +92,15 @@ private:
 
 	void RecordKey(uint64_t key);
 	void QueueWindow();
+	void ClearCapture();
+	const NesTurboAudioProfile* LatestProfile() const;
+	bool CollectWorker(bool preservePlayback);
 	void UpdateWorker();
 	void LoadCoverage(const string& hash);
 	void SaveCoverage();
 
 	static bool Replay(NesConsole& console, const Window& window, const std::atomic_bool& cancelled,
 		NesTurboAudioAnalysis* analysis, const NesTurboAudioProfile* profile, uint32_t speed);
-	static Result Analyze(VirtualFile rom, Window window, std::optional<NesTurboAudioProfile> previous,
+	static Result Analyze(VirtualFile rom, shared_ptr<const Window> window, std::optional<NesTurboAudioProfile> previous,
 		const shared_ptr<std::atomic_bool>& cancelled);
 };
