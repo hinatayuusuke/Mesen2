@@ -19,6 +19,9 @@ static int toggle = -1;
 static bool environment(unsigned cmd, void* data)
 {
 	switch(cmd) {
+		case RETRO_ENVIRONMENT_SET_MESSAGE:
+			std::fprintf(stderr, "%s\n", static_cast<retro_message*>(data)->msg);
+			return true;
 		case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
 		case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
 			*static_cast<const char**>(data) = folder.c_str();
@@ -80,7 +83,8 @@ int main(int argc, char**)
 	auto dir = std::filesystem::current_path() / (masks ? "mask-test" : "button-test");
 	assert(std::filesystem::create_directory(dir));
 	folder = dir.u8string();
-	auto path = (dir / "counter.nes").u8string();
+	auto file = dir / std::filesystem::u8path(masks ? u8"動作確認.nes" : "counter.nes");
+	auto path = file.u8string();
 	std::vector<uint8_t> rom(16 + 16384 + 8192);
 	const uint8_t header[] = { 'N', 'E', 'S', 0x1A, 1, 1 };
 	// SEI / LDA #$80 / STA $2000 / JMP $8006. NMI increments the counter.
@@ -89,7 +93,8 @@ int main(int argc, char**)
 	std::copy(std::begin(header), std::end(header), rom.begin());
 	std::copy(std::begin(code), std::end(code), rom.begin()+16);
 	std::copy(std::begin(vectors), std::end(vectors), rom.begin()+16+16384-6);
-	std::ofstream(path, std::ios::binary).write(reinterpret_cast<char*>(rom.data()), rom.size());
+	std::ofstream(file, std::ios::binary).write(reinterpret_cast<char*>(rom.data()), rom.size());
+	assert(std::filesystem::file_size(file) == rom.size());
 	retro_set_environment(environment);
 	retro_set_input_poll(poll);
 	retro_set_input_state(input);
