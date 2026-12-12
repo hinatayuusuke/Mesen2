@@ -123,7 +123,8 @@ void NesConsole::ObserveTurboAudioWrite(uint16_t address, uint8_t value)
 
 bool NesConsole::TracksTurboAudioRam() const
 {
-	return _turboAudio && _turboAudio->TracksSharedRam();
+	return _turboAudio && (_turboAudio->TracksSharedRam() ||
+		(_turboAudioAuto && _turboAudioAuto->IsRecording() && !_turboAudio->_profile.Inputs.empty()));
 }
 
 TurboAudioResult NesConsole::BeginTurboAudioAnalysis()

@@ -590,7 +590,7 @@ bool NesTurboAudio::RunSoundRoutine()
 	return true;
 }
 
-bool NesTurboAudio::RenderDriverFrame()
+bool NesTurboAudio::RenderDriverFrame(bool playAudio)
 {
 	NesCpu* cpu = _audioConsole->GetCpu();
 	uint64_t startCycle = cpu->GetCycleCount();
@@ -624,6 +624,10 @@ bool NesTurboAudio::RenderDriverFrame()
 	FinishAudioFrame(static_cast<uint32_t>(cpu->GetCycleCount() - startCycle));
 	if(_unsupportedAccess) {
 		return false;
+	}
+	if(!playAudio) {
+		_audioConsole->GetSoundMixer()->DiscardBufferedAudio();
+		return true;
 	}
 	if(!_audioStarted) {
 		// A DMC request can cancel the replay before its first buffer is ready.

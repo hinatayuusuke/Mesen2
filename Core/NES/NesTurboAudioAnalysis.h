@@ -122,7 +122,11 @@ private:
 	vector<const Call*> SelectCalls(const Frame& frame, const NesTurboAudioProfile& profile) const;
 	vector<Routine> FindCommands(const RamAddresses& owned, const NesTurboAudioProfile& profile, bool soundBankOnly) const;
 	void FindInputs(NesTurboAudioProfile& profile) const;
+	bool VerifyMelody(const NesTurboAudioProfile& profile, size_t previousFrames) const;
 	bool Verify(NesTurboAudioProfile& profile, size_t previousFrames, Verification& result) const;
+	static NesTurboAudio::DriverEvent MakeDriverEvent(const Call& call, const NesTurboAudioProfile& profile,
+		const Ram& gameRam);
+	bool RestoreAudio(NesTurboAudio& audio, const Frame& frame) const;
 	TurboAudioResult LoadEvidence(const NesTurboAudioProfile& profile, vector<Frame>& history) const;
 	unique_ptr<NesTurboAudioEvidence> SaveEvidence(const vector<size_t>& frames);
 	void SerializeEvidenceFrame(EvidenceBuffer& buffer, Frame& frame, bool newSegment) const;

@@ -272,9 +272,19 @@ void NesTurboAudioAuto::ObserveWrite(uint16_t address, uint8_t value)
 			// Include enable/disable transitions but group normal note values by their writer.
 			RecordKey((uint64_t(offset) << 24) | (uint64_t(address) << 8) | (address == 0x4015 ? value : 0));
 		}
-	} else if(value != 0 && _console._turboAudio && NesTurboAudio::IsDriverRam(address, _console._turboAudio->_profile.Banked())) {
+	} else if(_console._turboAudio && NesTurboAudio::IsDriverRam(address, _console._turboAudio->_profile.Banked())) {
 		address = NesTurboAudio::NormalizeRamAddress(address);
 		const auto& profile = _console._turboAudio->_profile;
+		if(std::binary_search(profile.Inputs.begin(), profile.Inputs.end(), address)) {
+			uint16_t pc = _console.GetCpu()->GetState().PC;
+			int32_t writer = _console.GetMapper()->GetAbsoluteAddress(static_cast<uint16_t>(pc - 1)).Address;
+			if(writer >= 0 && pc >= 0x8000) {
+				RecordKey(RamInputWriter | (uint64_t(writer) << 16) | address);
+			}
+		}
+		if(!value) {
+			return;
+		}
 		const auto& shared = profile.SharedRam;
 		bool known = std::binary_search(shared.begin(), shared.end(), address);
 		bool adjacent = address != 0 && std::binary_search(shared.begin(), shared.end(), address - 1);
@@ -316,6 +326,9 @@ void NesTurboAudioAuto::EndFrame()
 	}
 	if((_frame.KeyedChannels & (_frame.KeyedChannels - 1)) != 0) {
 		RecordKey((1ull << 61) | _frame.KeyedChannels);
+	}
+	if(_frame.TonalWrites && _console._turboAudio && !_console._turboAudio->_profile.Inputs.empty()) {
+		RecordKey(RamRecheck);
 	}
 	bool failed = _console._turboAudio && _console._turboAudio->_invalidProgram;
 	if(failed && !_playbackFailed) {
@@ -428,7 +441,7 @@ bool NesTurboAudioAuto::CollectWorker(bool preservePlayback)
 	_covered = std::move(result.Coverage);
 	MessageManager::Log(verifiedDmc ?
 		"[Turbo audio] Automatic DMC profile verified at 2x, 3x and 4x" :
-		"[Turbo audio] Automatic profile verified at 3x and 4x");
+		"[Turbo audio] Automatic profile verified at 2x, 3x and 4x");
 	if(result.Status == TurboAudioResult::Registered) {
 		MessageManager::DisplayMessage("TurboAudioMenu", "TurboAudioAutoReady");
 	}
@@ -578,9 +591,6 @@ NesTurboAudioAuto::Result NesTurboAudioAuto::Analyze(VirtualFile rom, shared_ptr
 		}
 		auto verifyPlayback = [&](const NesTurboAudioProfile& profile) {
 			for(uint32_t speed : { 200u, 300u, 400u }) {
-				if(speed == 200 && !profile.DmcPrgBank) {
-					continue;
-				}
 				if(!Replay(console, window, cancelled, nullptr, &profile, speed)) {
 					MessageManager::Log("[Turbo audio] Automatic playback verification failed at " + std::to_string(speed) + "%");
 					return false;
@@ -591,6 +601,9 @@ NesTurboAudioAuto::Result NesTurboAudioAuto::Analyze(VirtualFile rom, shared_ptr
 		unique_ptr<NesTurboAudioEvidence> evidence;
 		result.Status = analysis.Finish(result.Profile, previous ? &*previous : nullptr, verifyPlayback, &evidence);
 		if(result.Status == TurboAudioResult::Registered || result.Status == TurboAudioResult::Extended) {
+			if(coverage.size() < MaxKeys) {
+				coverage.insert(RamRecheck);
+			}
 			for(auto key : window.Keys) {
 				if(key != PlaybackFailure && (key != DmcUpgrade || result.Profile.DmcPrgBank) && coverage.size() < MaxKeys) {
 					coverage.insert(key);

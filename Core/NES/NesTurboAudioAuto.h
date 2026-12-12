@@ -25,6 +25,7 @@ public:
 	void ObserveInstruction(uint16_t address);
 	void ObserveWrite(uint16_t address, uint8_t value);
 	void RecordInput(vector<shared_ptr<BaseControlDevice>> devices) override;
+	bool IsRecording() const { return _recording; }
 
 	static void HashWrite(uint64_t& hash, uint64_t cycle, uint16_t address, uint8_t value);
 
@@ -36,6 +37,8 @@ private:
 	static constexpr uint64_t InitialHash = 0xcbf29ce484222325;
 	static constexpr uint64_t PlaybackFailure = 1ull << 60;
 	static constexpr uint64_t DmcUpgrade = 1ull << 59;
+	static constexpr uint64_t RamRecheck = 1ull << 58;
+	static constexpr uint64_t RamInputWriter = 1ull << 57;
 
 	struct Frame
 	{

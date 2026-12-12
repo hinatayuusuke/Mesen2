@@ -144,7 +144,7 @@ private:
 	bool IsDriverEntry(uint16_t address) const;
 	bool ExecuteDriverEvent(const DriverEvent& event, uint32_t cycleBudget = MaxRoutineCycles);
 	bool RenderAudioFrame();
-	bool RenderDriverFrame();
+	bool RenderDriverFrame(bool playAudio = true);
 	bool RunSoundRoutine();
 	bool ExecuteDriverCall(uint16_t entry, const NesCpuState& sourceCpu, NesTurboAudioProfile::Routine stop = {},
 		uint32_t cycleBudget = MaxRoutineCycles);
