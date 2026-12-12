@@ -102,7 +102,7 @@ bool NesConsole::UsesNesTurboAudio() const
 
 void NesConsole::ObserveTurboAudioInstruction(uint16_t address, uint8_t opcode)
 {
-	if(_turboAudioAuto && !_turboAudio->_profile.Commands.empty()) {
+	if(_turboAudioAuto && (_turboAudio->_profile.Mmc3 || !_turboAudio->_profile.Commands.empty())) {
 		_turboAudioAuto->ObserveInstruction(address);
 	}
 	_turboAudio->ObserveSourceInstruction(address, opcode);
@@ -144,7 +144,7 @@ TurboAudioResult NesConsole::BeginTurboAudioAnalysis()
 		_turboAudio->Reset();
 	}
 	_turboAudioAnalysis.reset(new NesTurboAudioAnalysis(*this, _turboAudioImageHash, _turboAudioProgramHash,
-		NesTurboAudio::GetMmc1(*this)));
+		NesTurboAudio::GetAudioMapper(*this)));
 	_memoryManager->SetAudioTrace(_turboAudioAnalysis.get());
 	return TurboAudioResult::Recording;
 }
@@ -349,7 +349,7 @@ LoadRomResult NesConsole::LoadRom(VirtualFile& romFile)
 				_turboAudio = NesTurboAudio::Create(*this, romData);
 			}
 			if(NesTurboAudioProfile::CanRecord(romData) &&
-				(romData.Info.MapperID != 1 || NesTurboAudio::GetMmc1(*this))) {
+				(romData.Info.MapperID == 0 || NesTurboAudio::GetAudioMapper(*this))) {
 				_turboAudioImageHash = SHA1::GetHash(romData.RawData);
 				_turboAudioProgramHash = NesTurboAudioProfile::ProgramImageHash(romData);
 				if(!audioReplay && (!_turboAudio || _turboAudio->_profile.Analyzed())) {

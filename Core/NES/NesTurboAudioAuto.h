@@ -39,6 +39,7 @@ private:
 	static constexpr uint64_t DmcUpgrade = 1ull << 59;
 	static constexpr uint64_t RamRecheck = 1ull << 58;
 	static constexpr uint64_t RamInputWriter = 1ull << 57;
+	static constexpr uint64_t PrgMapping = 1ull << 56;
 
 	struct Frame
 	{

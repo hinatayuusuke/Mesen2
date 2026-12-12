@@ -8,7 +8,7 @@
 class NesTurboAudioAnalysis final : public INesAudioTrace
 {
 public:
-	NesTurboAudioAnalysis(NesConsole& console, string imageHash, string programHash, MMC1* mapper,
+	NesTurboAudioAnalysis(NesConsole& console, string imageHash, string programHash, BaseMapper* mapper,
 		const std::atomic_bool* cancelled = nullptr);
 	void BeginFrame();
 	void EndFrame();
@@ -25,7 +25,7 @@ private:
 	using Ram = std::array<uint8_t, NesTurboAudioRam::RamSize>;
 	using RamAddresses = std::bitset<NesTurboAudioRam::RamSize>;
 
-	enum class AccessType : uint8_t { ReadRam, WriteRam, WriteApu, Unsupported, ReadApuStatus, DmcRead, DmcActive };
+	enum class AccessType : uint8_t { ReadRam, WriteRam, WriteApu, Unsupported, ReadApuStatus, DmcRead, DmcActive, MapperWrite };
 	struct Access
 	{
 		uint16_t Cycle;
@@ -49,7 +49,7 @@ private:
 		uint32_t TonalWrites;
 		bool Safe = false;
 		NesCpuState Cpu;
-		MMC1::AudioState Mapper = {};
+		NesTurboAudio::MapperState Mapper = {};
 		NesTurboAudioProfile::PrgBanks Banks = {};
 	};
 
@@ -86,7 +86,7 @@ private:
 	NesConsole& _console;
 	string _imageHash;
 	string _programHash;
-	MMC1* _mapper;
+	BaseMapper* _mapper;
 	const std::atomic_bool* _cancelled;
 	uint8_t* _internalRam;
 	uint8_t* _cartRam;
@@ -114,7 +114,7 @@ private:
 	Call StartCall(Routine entry, const NesCpuState& cpu);
 	void ObserveLoopExit(uint16_t address, const NesCpuState& cpu);
 	void Record(AccessType type, uint16_t address, uint8_t value = 0, uint8_t previous = 0, uint32_t prgOffset = UINT32_MAX);
-	bool IsMappedRam(uint16_t address) const;
+	bool IsMappedRam(uint16_t address, bool write = false) const;
 	bool IsCancelled() const { return _cancelled && _cancelled->load(); }
 	std::optional<Routine> FindUpdate() const;
 	std::optional<uint32_t> FindDmcPrgBank() const;

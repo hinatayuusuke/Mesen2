@@ -28,7 +28,7 @@ namespace
 	{
 		bool sameOutput = a.OutputBlock.has_value() == b.OutputBlock.has_value() &&
 			(!a.OutputBlock || (a.OutputBlock->Start == b.OutputBlock->Start && a.OutputBlock->End == b.OutputBlock->End));
-		return a.Entry == b.Entry && a.EntryOffset == b.EntryOffset && a.Banks == b.Banks &&
+		return a.Mmc3 == b.Mmc3 && a.Entry == b.Entry && a.EntryOffset == b.EntryOffset && a.Banks == b.Banks &&
 			a.Inputs == b.Inputs && a.Commands == b.Commands && a.DirectWrites == b.DirectWrites &&
 			a.SharedRam == b.SharedRam && a.DmcPrgBank == b.DmcPrgBank && sameOutput;
 	}
@@ -259,7 +259,7 @@ void NesTurboAudioAuto::ObserveWrite(uint16_t address, uint8_t value)
 		_frame.TonalWrites |= address <= 0x400f;
 		if(address == 0x4015 && (value & 0x10)) {
 			_frame.DmcWrites = true;
-			if(_console._turboAudio && !_console._turboAudio->_profile.DmcPrgBank) {
+			if(_console._turboAudio && !_console._turboAudio->_profile.Mmc3 && !_console._turboAudio->_profile.DmcPrgBank) {
 				RecordKey(DmcUpgrade);
 			}
 		}
@@ -291,7 +291,8 @@ void NesTurboAudioAuto::ObserveWrite(uint16_t address, uint8_t value)
 		if(known || adjacent) {
 			auto pc = _console.GetCpu()->GetState().PC;
 			int32_t writer = _console.GetMapper()->GetAbsoluteAddress(static_cast<uint16_t>(pc - 1)).Address;
-			if(writer >= 0 && (!profile.Banked() || static_cast<uint32_t>(writer) / 0x4000 != profile.EntryOffset / 0x4000)) {
+			if(writer >= 0 && (!profile.Banked() ||
+				static_cast<uint32_t>(writer) / profile.PrgBankSize() != profile.EntryOffset / profile.PrgBankSize())) {
 				if(known && _sharedWriters.size() < NesTurboAudioProfile::MaxInputs) {
 					_sharedWriters.insert(writer);
 				}
@@ -308,7 +309,20 @@ void NesTurboAudioAuto::ObserveInstruction(uint16_t address)
 	if(!_recording) {
 		return;
 	}
-	const auto& commands = _console._turboAudio->_profile.Commands;
+	const auto& profile = _console._turboAudio->_profile;
+	if(profile.Mmc3 && address == profile.Entry &&
+		_console.GetMapper()->GetAbsoluteAddress(address).Address == static_cast<int32_t>(profile.EntryOffset)) {
+		auto banks = NesTurboAudio::GetPrgBanks(*_console.GetMapper());
+		if(!std::binary_search(profile.Banks.begin(), profile.Banks.end(), banks)) {
+			// A new mapping can change the music data while keeping all the APU writers.
+			uint64_t key = 0;
+			for(uint32_t bank : banks) {
+				key = (key << 8) | (bank / profile.PrgBankSize());
+			}
+			RecordKey(PrgMapping | key);
+		}
+	}
+	const auto& commands = profile.Commands;
 	auto match = std::lower_bound(commands.begin(), commands.end(), NesTurboAudioProfile::Routine{ address, 0 });
 	if(match != commands.end() && match->first == address) {
 		auto offset = _console.GetMapper()->GetAbsoluteAddress(address).Address;
@@ -584,7 +598,7 @@ NesTurboAudioAuto::Result NesTurboAudioAuto::Analyze(VirtualFile rom, shared_ptr
 		}
 		auto& console = *static_cast<NesConsole*>(replay.GetConsoleUnsafe());
 		NesTurboAudioAnalysis analysis(console, console._turboAudioImageHash, console._turboAudioProgramHash,
-			NesTurboAudio::GetMmc1(console), &cancelled);
+			NesTurboAudio::GetAudioMapper(console), &cancelled);
 		if(!Replay(console, window, cancelled, &analysis, nullptr, 100)) {
 			MessageManager::Log("[Turbo audio] Automatic recording did not reproduce the live APU trace");
 			return result;

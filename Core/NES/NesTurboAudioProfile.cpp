@@ -54,9 +54,14 @@ namespace
 			return false;
 		}
 		for(size_t i = 0; i < count; i++) {
-			NesTurboAudioProfile::PrgBanks banks;
-			if(!(in >> banks[0] >> banks[1]) || banks[0] >= prgSize || banks[1] >= prgSize ||
-				(banks[0] & 0x3FFF) || (banks[1] & 0x3FFF) ||
+			NesTurboAudioProfile::PrgBanks banks = {};
+			for(size_t slot = 0; slot < profile.PrgBankCount(); slot++) {
+				if(!(in >> banks[slot]) || banks[slot] >= prgSize || banks[slot] % profile.PrgBankSize()) {
+					return false;
+				}
+			}
+			if((profile.Mmc3 && (banks[3] != prgSize - 0x2000 ||
+				(banks[0] != prgSize - 0x4000 && banks[2] != prgSize - 0x4000))) ||
 				(!profile.Analyzed() && banks[profile.Entry >= 0xC000] + (profile.Entry & 0x3FFF) != profile.EntryOffset) ||
 				(!profile.Banks.empty() && banks <= profile.Banks.back())) {
 				return false;
@@ -66,10 +71,10 @@ namespace
 		return true;
 	}
 
-	bool ValidRoutine(uint32_t address, uint32_t offset, size_t prgSize, bool banked)
+	bool ValidRoutine(uint32_t address, uint32_t offset, size_t prgSize, uint32_t bankSize)
 	{
 		return address >= 0x8000 && address <= 0xFFFF && offset < prgSize &&
-			(banked ? (offset & 0x3FFF) == (address & 0x3FFF) : offset == (address - 0x8000) % prgSize);
+			(bankSize ? offset % bankSize == address % bankSize : offset == (address - 0x8000) % prgSize);
 	}
 
 	bool ReadAnalyzed(istream& in, NesTurboAudioProfile& profile, size_t prgSize, bool banked)
@@ -78,14 +83,15 @@ namespace
 			return false;
 		}
 		size_t count;
-		if(!ValidRoutine(profile.Entry, profile.EntryOffset, prgSize, banked) ||
+		uint32_t bankSize = banked ? profile.PrgBankSize() : 0;
+		if(!ValidRoutine(profile.Entry, profile.EntryOffset, prgSize, bankSize) ||
 			!(in >> profile.VerifiedFrames >> profile.VerifiedSegments >> count) ||
 			profile.VerifiedFrames == 0 || profile.VerifiedSegments == 0 || count > NesTurboAudioProfile::MaxCommands) {
 			return false;
 		}
 		for(size_t i = 0; i < count; i++) {
 			uint32_t address, offset;
-			if(!(in >> address >> offset) || !ValidRoutine(address, offset, prgSize, banked)) {
+			if(!(in >> address >> offset) || !ValidRoutine(address, offset, prgSize, bankSize)) {
 				return false;
 			}
 			NesTurboAudioProfile::Routine command{ static_cast<uint16_t>(address), offset };
@@ -119,9 +125,10 @@ namespace
 	bool ReadOutputBlock(istream& in, NesTurboAudioProfile& profile, size_t prgSize, bool banked)
 	{
 		uint32_t start, startOffset, stop, stopOffset;
+		uint32_t bankSize = banked ? profile.PrgBankSize() : 0;
 		if(!(in >> start >> startOffset >> stop >> stopOffset) || start == stop ||
 			(start == profile.Entry && startOffset == profile.EntryOffset) ||
-			!ValidRoutine(start, startOffset, prgSize, banked) || !ValidRoutine(stop, stopOffset, prgSize, banked)) {
+			!ValidRoutine(start, startOffset, prgSize, bankSize) || !ValidRoutine(stop, stopOffset, prgSize, bankSize)) {
 			return false;
 		}
 		profile.OutputBlock = { { static_cast<uint16_t>(start), startOffset }, { static_cast<uint16_t>(stop), stopOffset } };
@@ -164,6 +171,10 @@ bool NesTurboAudioProfile::CanRecord(const RomData& rom)
 		return size >= 0x4000 && size <= 0x80000 && size % 0x4000 == 0 &&
 			std::max(0, rom.SaveRamSize) + std::max(0, rom.WorkRamSize) <= 0x2000;
 	}
+	if(rom.Info.MapperID == 4 && rom.Info.SubMapperID == 0) {
+		return size >= 0x8000 && size <= 0x80000 && size % 0x2000 == 0 &&
+			std::max(0, rom.SaveRamSize) + std::max(0, rom.WorkRamSize) <= 0x2000;
+	}
 	return rom.Info.MapperID == 0 && (size == 0x4000 || size == 0x8000);
 }
 
@@ -188,13 +199,15 @@ std::optional<NesTurboAudioProfile> NesTurboAudioProfile::Find(RomData& rom)
 		return builtin;
 	}
 	NesTurboAudioStorage storage(imageHash);
-	bool banked = rom.Info.MapperID == 1;
+	bool mmc3 = rom.Info.MapperID == 4;
+	bool banked = rom.Info.MapperID == 1 || mmc3;
 	if(!storage.IsValid() || storage.Profile().empty() || storage.Profile().size() > (banked ? 131072 : 32768)) {
 		return builtin;
 	}
 	std::istringstream in(storage.Profile());
 	string header;
 	NesTurboAudioProfile profile;
+	profile.Mmc3 = mmc3;
 	profile.FileHash = storage.Generation();
 	uint32_t address, entry, smb;
 	if(!(in >> header >> address >> entry >> smb >> profile.ProgramHash)) {
@@ -202,8 +215,10 @@ std::optional<NesTurboAudioProfile> NesTurboAudioProfile::Find(RomData& rom)
 	}
 	bool buffered = header == "MesenTurboAudio4";
 	bool dmc = header == "MesenTurboAudio5";
-	bool analyzed = buffered || dmc || header == "MesenTurboAudio3";
-	if((!analyzed && (builtin || header != (banked ? "MesenTurboAudio2" : "MesenTurboAudio1"))) ||
+	bool mmc3Format = header == "MesenTurboAudio6";
+	bool analyzed = mmc3Format || buffered || dmc || header == "MesenTurboAudio3";
+	if(mmc3 != mmc3Format ||
+		(!analyzed && (builtin || header != (banked ? "MesenTurboAudio2" : "MesenTurboAudio1"))) ||
 		(address != 0 && (address < 0x8000 || address > 0xFFFC)) ||
 		entry < 0x8000 || entry > 0xFFFF || smb > 1 || (banked && smb != 0) ||
 		(analyzed && (address != 0 || smb != 0)) ||
@@ -227,6 +242,13 @@ std::optional<NesTurboAudioProfile> NesTurboAudioProfile::Find(RomData& rom)
 				return builtin;
 			}
 			profile.DmcPrgBank = sampleBank;
+			buffered = hasOutput != 0;
+		}
+		if(mmc3) {
+			unsigned hasOutput;
+			if(!(in >> hasOutput) || hasOutput > 1) {
+				return builtin;
+			}
 			buffered = hasOutput != 0;
 		}
 		if(buffered && !ReadOutputBlock(in, profile, rom.PrgRom.size(), banked)) {
@@ -275,7 +297,7 @@ TurboAudioResult NesTurboAudioProfile::Register(string filename)
 bool NesTurboAudioProfile::Save(const string& imageHash, const NesTurboAudioSaveOptions& options)
 {
 	std::ostringstream out;
-	out << (DmcPrgBank ? "MesenTurboAudio5\n" : OutputBlock ? "MesenTurboAudio4\n" :
+	out << (Mmc3 ? "MesenTurboAudio6\n" : DmcPrgBank ? "MesenTurboAudio5\n" : OutputBlock ? "MesenTurboAudio4\n" :
 		Analyzed() ? "MesenTurboAudio3\n" : Banked() ? "MesenTurboAudio2\n" : "MesenTurboAudio1\n")
 		<< CallAddress << ' ' << Entry << ' ' << Smb << ' ' << ProgramHash << '\n';
 	for(const vector<uint16_t>* addresses : { &Inputs, &Queues }) {
@@ -288,7 +310,9 @@ bool NesTurboAudioProfile::Save(const string& imageHash, const NesTurboAudioSave
 	if(Banked()) {
 		out << EntryOffset << ' ' << Banks.size() << '\n';
 		for(const auto& banks : Banks) {
-			out << banks[0] << ' ' << banks[1] << '\n';
+			for(size_t slot = 0; slot < PrgBankCount(); slot++) {
+				out << banks[slot] << (slot + 1 == PrgBankCount() ? '\n' : ' ');
+			}
 		}
 	}
 	if(Analyzed()) {
@@ -309,7 +333,9 @@ bool NesTurboAudioProfile::Save(const string& imageHash, const NesTurboAudioSave
 		}
 		out << '\n';
 	}
-	if(DmcPrgBank) {
+	if(Mmc3) {
+		out << OutputBlock.has_value() << '\n';
+	} else if(DmcPrgBank) {
 		out << *DmcPrgBank << ' ' << OutputBlock.has_value() << '\n';
 	}
 	if(OutputBlock) {

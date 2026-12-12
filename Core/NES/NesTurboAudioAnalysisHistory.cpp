@@ -166,8 +166,20 @@ void NesTurboAudioAnalysis::SerializeEvidenceFrame(EvidenceBuffer& buffer, Frame
 		buffer.Number(call.Cpu.X);
 		buffer.Number(call.Cpu.Y);
 		buffer.Number(call.Cpu.PS);
-		if(_mapper) {
-			auto& mapper = call.Mapper;
+		if(NesTurboAudio::IsMmc3(_mapper)) {
+			if(buffer.Reading) {
+				call.Mapper = MMC3::AudioState{};
+			}
+			auto& mapper = std::get<MMC3::AudioState>(call.Mapper);
+			buffer.Number(mapper.BankSelect);
+			buffer.Number(mapper.PrgBank6);
+			buffer.Number(mapper.PrgBank7);
+			buffer.Number(mapper.RamProtect);
+			for(auto& bank : call.Banks) {
+				buffer.Number(bank);
+			}
+		} else if(_mapper) {
+			auto& mapper = std::get<MMC1::AudioState>(call.Mapper);
 			buffer.Number(mapper.WriteBuffer);
 			buffer.Number(mapper.ShiftCount);
 			buffer.Number(mapper.ChrReg0);
@@ -225,6 +237,11 @@ bool NesTurboAudioAnalysis::ValidateEvidenceFrame(const Frame& frame, size_t prg
 					return false;
 				}
 				break;
+			case AccessType::MapperWrite:
+				if(!NesTurboAudio::IsMmc3(_mapper) || !MMC3::IsAudioRegister(access.Address)) {
+					return false;
+				}
+				break;
 			default:
 				// Only frames that passed verification are saved.
 				return false;
@@ -254,7 +271,7 @@ TurboAudioResult NesTurboAudioAnalysis::LoadEvidence(const NesTurboAudioProfile&
 		return TurboAudioResult::VerificationHistoryFull;
 	}
 
-	const string signature = "MTAE1" + _imageHash + _programHash + (_mapper ? "1" : "0");
+	const string signature = "MTAE1" + _imageHash + _programHash + (profile.Mmc3 ? '4' : _mapper ? '1' : '0');
 	const size_t prgSize = _console.GetEmulator()->GetMemory(MemoryType::NesPrgRom).Size;
 	size_t bytes = _traceBytes;
 	size_t segments = 0;
@@ -341,7 +358,7 @@ unique_ptr<NesTurboAudioEvidence> NesTurboAudioAnalysis::SaveEvidence(const vect
 	}
 
 	std::ofstream out(evidence->Path, std::ios::binary | std::ios::trunc);
-	out << "MTAE1" << _imageHash << _programHash << (_mapper ? '1' : '0');
+	out << "MTAE1" << _imageHash << _programHash << (NesTurboAudio::IsMmc3(_mapper) ? '4' : _mapper ? '1' : '0');
 	for(size_t start = 0; out && start < frames.size(); start += FramesPerBlock) {
 		if(IsCancelled()) {
 			out.setstate(std::ios::failbit);

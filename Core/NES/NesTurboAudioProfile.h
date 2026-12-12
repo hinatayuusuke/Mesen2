@@ -34,7 +34,7 @@ enum class NesTurboAudioDriver : uint8_t
 
 struct NesTurboAudioProfile
 {
-	using PrgBanks = std::array<uint32_t, 2>;
+	using PrgBanks = std::array<uint32_t, 4>;
 	using Routine = std::pair<uint16_t, uint32_t>;
 	struct InlineBlock
 	{
@@ -68,8 +68,12 @@ struct NesTurboAudioProfile
 	bool ProtectLegacy = false;
 	bool EvidenceInvalid = false;
 	string FileHash = {};
+	bool Mmc3 = false;
 
-	bool Banked() const { return !Banks.empty() || Driver == NesTurboAudioDriver::DragonQuest4; }
+	uint32_t PrgBankSize() const { return Mmc3 ? 0x2000 : 0x4000; }
+	size_t PrgBankCount() const { return Mmc3 ? 4 : 2; }
+
+	bool Banked() const { return Mmc3 || !Banks.empty() || Driver == NesTurboAudioDriver::DragonQuest4; }
 	bool ReplaysCommands() const { return Driver != NesTurboAudioDriver::Recorded; }
 	bool Analyzed() const { return Driver == NesTurboAudioDriver::Analyzed; }
 

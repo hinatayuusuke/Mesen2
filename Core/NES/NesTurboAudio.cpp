@@ -26,7 +26,7 @@ NesTurboAudio::~NesTurboAudio() = default;
 unique_ptr<NesTurboAudio> NesTurboAudio::Create(NesConsole& console, RomData& romData)
 {
 	if(auto profile = NesTurboAudioProfile::Find(romData)) {
-		if(profile->Banked() && !GetMmc1(console)) {
+		if(profile->Banked() && !GetAudioMapper(console)) {
 			return nullptr;
 		}
 		return unique_ptr<NesTurboAudio>(new NesTurboAudio(console, *profile));
@@ -34,16 +34,61 @@ unique_ptr<NesTurboAudio> NesTurboAudio::Create(NesConsole& console, RomData& ro
 	return nullptr;
 }
 
-MMC1* NesTurboAudio::GetMmc1(NesConsole& console)
+BaseMapper* NesTurboAudio::GetAudioMapper(NesConsole& console)
 {
-	auto* mapper = dynamic_cast<MMC1*>(console.GetMapper());
+	if(auto* mapper = dynamic_cast<MMC1*>(console.GetMapper())) {
+		return mapper->CanReplayAudio() ? mapper : nullptr;
+	}
+	auto* mapper = dynamic_cast<MMC3*>(console.GetMapper());
 	return mapper && mapper->CanReplayAudio() ? mapper : nullptr;
 }
 
-NesTurboAudioProfile::PrgBanks NesTurboAudio::GetPrgBanks(MMC1& mapper)
+bool NesTurboAudio::IsMmc3(const BaseMapper* mapper)
 {
-	return { static_cast<uint32_t>(mapper.GetAbsoluteAddress(0x8000).Address),
-		static_cast<uint32_t>(mapper.GetAbsoluteAddress(0xC000).Address) };
+	return dynamic_cast<const MMC3*>(mapper) != nullptr;
+}
+
+NesTurboAudioProfile::PrgBanks NesTurboAudio::GetPrgBanks(BaseMapper& mapper)
+{
+	NesTurboAudioProfile::PrgBanks banks = {};
+	unsigned size = IsMmc3(&mapper) ? 0x2000 : 0x4000;
+	for(unsigned i = 0; i < 0x8000 / size; i++) {
+		banks[i] = static_cast<uint32_t>(mapper.GetAbsoluteAddress(0x8000 + i * size).Address);
+	}
+	return banks;
+}
+
+NesTurboAudio::MapperState NesTurboAudio::GetMapperState(BaseMapper& mapper)
+{
+	if(auto* mmc3 = dynamic_cast<MMC3*>(&mapper)) {
+		return mmc3->GetAudioState();
+	}
+	return static_cast<MMC1&>(mapper).GetAudioState();
+}
+
+void NesTurboAudio::SetMapperState(BaseMapper& mapper, const MapperState& state)
+{
+	if(auto* mmc3 = dynamic_cast<MMC3*>(&mapper)) {
+		mmc3->SetAudioState(std::get<MMC3::AudioState>(state));
+	} else {
+		static_cast<MMC1&>(mapper).SetAudioState(std::get<MMC1::AudioState>(state));
+	}
+}
+
+uint8_t* NesTurboAudio::GetAudioWorkRam(BaseMapper* mapper)
+{
+	if(auto* mmc3 = dynamic_cast<MMC3*>(mapper)) {
+		return mmc3->GetAudioWorkRam();
+	}
+	return mapper ? static_cast<MMC1*>(mapper)->GetAudioWorkRam() : nullptr;
+}
+
+bool NesTurboAudio::CanAccessAudioRam(BaseMapper* mapper, uint16_t address, bool write)
+{
+	if(auto* mmc3 = dynamic_cast<MMC3*>(mapper)) {
+		return mmc3->AudioRamAccessible(write);
+	}
+	return mapper && mapper->GetAbsoluteAddress(address).Address >= 0;
 }
 
 bool NesTurboAudio::IsApuWrite(uint16_t address)
@@ -70,11 +115,11 @@ uint16_t NesTurboAudio::NormalizeRamAddress(uint16_t address)
 	return address < 0x2000 ? address & 0x7FF : address;
 }
 
-void NesTurboAudio::CopyDriverRam(NesConsole& console, MMC1* mapper, std::array<uint8_t, NesTurboAudioRam::RamSize>& ram)
+void NesTurboAudio::CopyDriverRam(NesConsole& console, BaseMapper* mapper, std::array<uint8_t, NesTurboAudioRam::RamSize>& ram)
 {
 	std::copy_n(console.GetMemoryManager()->GetInternalRam(), NesTurboAudioRam::InternalRamSize, ram.begin());
-	if(mapper && mapper->GetAudioWorkRam()) {
-		std::copy_n(mapper->GetAudioWorkRam(), NesTurboAudioRam::CartRamSize, ram.begin() + NesTurboAudioRam::InternalRamSize);
+	if(auto* cartRam = GetAudioWorkRam(mapper)) {
+		std::copy_n(cartRam, NesTurboAudioRam::CartRamSize, ram.begin() + NesTurboAudioRam::InternalRamSize);
 	}
 }
 
@@ -191,11 +236,13 @@ bool NesTurboAudio::StartAudio(bool forPlayback)
 {
 	NesMemoryManager* memory = _console.GetMemoryManager();
 	Emulator* emu = _console.GetEmulator();
-	MMC1* mapper = nullptr;
+	BaseMapper* mapper = nullptr;
 	if(_profile.Banked()) {
-		mapper = GetMmc1(_console);
+		mapper = GetAudioMapper(_console);
 		ConsoleMemoryInfo prg = emu->GetMemory(MemoryType::NesPrgRom);
-		if(!mapper || !prg.Memory || (!mapper->GetAudioWorkRam() && !_profile.Inputs.empty() && _profile.Inputs.back() >= 0x6000) ||
+		if(!mapper || IsMmc3(mapper) != _profile.Mmc3 || !prg.Memory ||
+			(!GetAudioWorkRam(mapper) && ((!_profile.Inputs.empty() && _profile.Inputs.back() >= 0x6000) ||
+				(!_profile.SharedRam.empty() && _profile.SharedRam.back() >= 0x6000))) ||
 			emu->GetCheatManager()->HasCheats<CpuType::Nes>() ||
 			SHA1::GetHash(static_cast<uint8_t*>(prg.Memory), prg.Size) != _profile.ProgramHash) {
 			return false;
@@ -221,10 +268,14 @@ bool NesTurboAudio::StartAudio(bool forPlayback)
 	}
 	_audioConsole.reset(new NesConsole(emu, *this));
 	if(mapper) {
-		_audioMapper = mapper->CreateAudioMapper(_audioConsole.get());
-		_audioMapper->SetAudioState(mapper->GetAudioState());
-		if(uint8_t* cartRam = mapper->GetAudioWorkRam()) {
-			memcpy(_audioMapper->GetAudioWorkRam(), cartRam, NesTurboAudioRam::CartRamSize);
+		if(auto* mmc3 = dynamic_cast<MMC3*>(mapper)) {
+			_audioMapper = mmc3->CreateAudioMapper(_audioConsole.get());
+		} else {
+			_audioMapper = static_cast<MMC1*>(mapper)->CreateAudioMapper(_audioConsole.get());
+		}
+		SetMapperState(*_audioMapper, GetMapperState(*mapper));
+		if(uint8_t* cartRam = GetAudioWorkRam(mapper)) {
+			memcpy(GetAudioWorkRam(_audioMapper.get()), cartRam, NesTurboAudioRam::CartRamSize);
 		}
 	}
 	_audioConsole->GetCpu()->Reset(false, ConsoleRegion::Ntsc);
@@ -252,6 +303,13 @@ void NesTurboAudio::ObserveSourceInstruction(uint16_t address, uint8_t opcode)
 {
 	if(_profile.ReplaysCommands()) {
 		if(_frameSpeed != 0 && !_invalidProgram) {
+			if(_profile.Mmc3 && _insideDriverCall && opcode == 0x40 &&
+				_console.GetCpu()->GetState().SP <= _driverStackPointer) {
+				// The isolated CPU cannot reproduce an interrupt inside this call.
+				Reset();
+				_invalidProgram = true;
+				return;
+			}
 			_sourceInstruction = address;
 			CaptureDriverCall(address);
 		}
@@ -343,7 +401,12 @@ void NesTurboAudio::CaptureDriverCall(uint16_t address)
 		event.Stop = _profile.OutputBlock->End;
 		event.Periodic = true;
 	}
-	MMC1* mapper = _profile.Banked() ? GetMmc1(_console) : nullptr;
+	if(_profile.Mmc3 && event.Periodic && !event.Stop.first && ++_sourceCallsInFrame > 1) {
+		Reset();
+		_invalidProgram = true;
+		return;
+	}
+	BaseMapper* mapper = _profile.Banked() ? GetAudioMapper(_console) : nullptr;
 	if(_profile.Banked()) {
 		// Every entry is in DQ4's verified sound bank. The lower window is
 		// copied from the live mapper, since the command can use tables there.
@@ -352,10 +415,11 @@ void NesTurboAudio::CaptureDriverCall(uint16_t address)
 			mapper->GetAbsoluteAddress(address).Address != static_cast<int32_t>(bankOffset + (address & 0x3FFF)))) {
 			return;
 		}
-		event.Mapper = mapper->GetAudioState();
+		event.Mapper = GetMapperState(*mapper);
 		event.Banks = GetPrgBanks(*mapper);
 		if(_profile.Analyzed() && !std::binary_search(_profile.Banks.begin(), _profile.Banks.end(), event.Banks)) {
 			Reset();
+			_invalidProgram = _profile.Mmc3;
 			return;
 		}
 	}
@@ -371,7 +435,7 @@ void NesTurboAudio::CaptureDriverCall(uint16_t address)
 		event.Cpu.SP += 2;
 	}
 	const uint8_t* ram = _console.GetMemoryManager()->GetInternalRam();
-	const uint8_t* cart = mapper ? mapper->GetAudioWorkRam() : nullptr;
+	const uint8_t* cart = GetAudioWorkRam(mapper);
 	for(uint16_t input : _profile.Inputs) {
 		if(input >= 0x6000 && !cart) {
 			Reset();
@@ -404,9 +468,9 @@ void NesTurboAudio::CaptureSoundRequests(uint16_t address)
 		}
 		return;
 	}
-	MMC1* mapper = nullptr;
+	BaseMapper* mapper = nullptr;
 	if(_profile.Banked()) {
-		mapper = GetMmc1(_console);
+		mapper = GetAudioMapper(_console);
 		if(!mapper || mapper->GetAbsoluteAddress(_profile.Entry).Address != static_cast<int32_t>(_profile.EntryOffset)) {
 			return;
 		}
@@ -433,12 +497,12 @@ void NesTurboAudio::CaptureSoundRequests(uint16_t address)
 		if(mapper) {
 			_sourceRoutineActive = true;
 			_sourceReturnAddress = address + 3;
-			_sourceMapperState = mapper->GetAudioState();
+			_sourceMapperState = GetMapperState(*mapper);
 			_apuWritesBeforeCall = _externalApuWrites.size();
 		}
 		_capturedRequest = true;
 		for(uint16_t address : _profile.Inputs) {
-			uint8_t value = address < 0x800 ? ram[address] : mapper->GetAudioWorkRam()[address - 0x6000];
+			uint8_t value = address < 0x800 ? ram[address] : GetAudioWorkRam(mapper)[address - 0x6000];
 			if(value != 0 || !std::binary_search(_profile.Queues.begin(), _profile.Queues.end(), address)) {
 				_inputs[NesTurboAudioRam::InputIndex(address)] = value;
 			}
@@ -477,7 +541,7 @@ void NesTurboAudio::ObserveSourceWrite(uint16_t address, uint8_t value)
 		return;
 	}
 	if(_profile.Analyzed() && !_insideDriverCall && IsDriverRam(address, _profile.Banked())) {
-		if(address >= 0x6000 && _console.GetMapper()->GetAbsoluteAddress(address).Address < 0) {
+		if(address >= 0x6000 && !CanAccessAudioRam(_console.GetMapper(), address, true)) {
 			return;
 		}
 		address = NormalizeRamAddress(address);
@@ -517,7 +581,7 @@ void NesTurboAudio::ObserveSourceWrite(uint16_t address, uint8_t value)
 bool NesTurboAudio::CopyInputs(const std::array<uint8_t, NesTurboAudioRam::RamSize>& ram)
 {
 	uint8_t* internalRam = _audioConsole->GetMemoryManager()->GetInternalRam();
-	uint8_t* cartRam = _audioMapper ? _audioMapper->GetAudioWorkRam() : nullptr;
+	uint8_t* cartRam = GetAudioWorkRam(_audioMapper.get());
 	for(uint16_t address : _profile.Inputs) {
 		uint8_t value = ram[NesTurboAudioRam::InputIndex(address)];
 		if(address < 0x800) {
@@ -573,7 +637,7 @@ bool NesTurboAudio::RenderAudioFrame()
 bool NesTurboAudio::RunSoundRoutine()
 {
 	if(_audioMapper) {
-		_audioMapper->SetAudioState(_sourceMapperState);
+		SetMapperState(*_audioMapper, _sourceMapperState);
 		if(GetPrgBanks(*_audioMapper) != _sourceBanks ||
 			_audioMapper->GetAbsoluteAddress(_profile.Entry).Address != static_cast<int32_t>(_profile.EntryOffset)) {
 			return false;
@@ -645,7 +709,7 @@ bool NesTurboAudio::ExecuteDriverEvent(const DriverEvent& event, uint32_t cycleB
 		return true;
 	}
 	uint8_t* ram = _audioConsole->GetMemoryManager()->GetInternalRam();
-	uint8_t* cart = _audioMapper ? _audioMapper->GetAudioWorkRam() : nullptr;
+	uint8_t* cart = GetAudioWorkRam(_audioMapper.get());
 	if(IsDriverRam(event.Address, _profile.Banked())) {
 		if(event.Address < 0x800) {
 			ram[event.Address] = event.Value;
@@ -657,7 +721,7 @@ bool NesTurboAudio::ExecuteDriverEvent(const DriverEvent& event, uint32_t cycleB
 		return true;
 	}
 	if(_audioMapper) {
-		_audioMapper->SetAudioState(event.Mapper);
+		SetMapperState(*_audioMapper, event.Mapper);
 		if(GetPrgBanks(*_audioMapper) != event.Banks) {
 			return false;
 		}
@@ -828,7 +892,7 @@ uint8_t NesTurboAudio::ReadRam(uint16_t address)
 
 void NesTurboAudio::WriteRam(uint16_t address, uint8_t value)
 {
-	if(_audioMapper) {
+	if(_audioMapper && (!_profile.Mmc3 || address < 0x8000 || MMC3::IsAudioRegister(address))) {
 		_audioMapper->WriteRam(address, value);
 	}
 }
@@ -842,7 +906,8 @@ void NesTurboAudio::OnRead(uint16_t address, uint8_t value, MemoryOperationType 
 		return;
 	}
 	if(_audioMapper && address >= 0x6000) {
-		_unsupportedAccess |= _audioMapper->GetAbsoluteAddress(address).Address < 0;
+		_unsupportedAccess |= address < 0x8000 ? !CanAccessAudioRam(_audioMapper.get(), address, false) :
+			_audioMapper->GetAbsoluteAddress(address).Address < 0;
 		return;
 	}
 	if(address >= 0x2000 && address < _profile.ProgramStart &&
@@ -857,7 +922,14 @@ void NesTurboAudio::OnWrite(uint16_t address, uint8_t value)
 		return;
 	}
 	if(_audioMapper && address >= 0x6000) {
-		_unsupportedAccess |= _audioMapper->GetAbsoluteAddress(address).Address < 0;
+		if(_profile.Mmc3) {
+			_unsupportedAccess |= address >= 0x8000 && !MMC3::IsAudioRegister(address);
+			if(_timedApuAccesses && address >= 0x8000 && MMC3::IsAudioRegister(address)) {
+				_timedApuAccesses->push_back({ static_cast<uint16_t>(_audioConsole->GetMasterClock() - _verificationStart), address, value });
+			}
+		} else {
+			_unsupportedAccess |= _audioMapper->GetAbsoluteAddress(address).Address < 0;
+		}
 		return;
 	}
 	if(!IsApuWrite(address) || (!_profile.DmcPrgBank && address == 0x4015 && (value & 0x10)) ||
