@@ -158,6 +158,9 @@
 
 #include "pch.h"
 #include "miniz.h"
+#if defined(__MINGW64__)
+#include <filesystem>
+#endif
 
 typedef unsigned char mz_validate_uint16[sizeof(mz_uint16)==2 ? 1 : -1];
 typedef unsigned char mz_validate_uint32[sizeof(mz_uint32)==4 ? 1 : -1];
@@ -2093,8 +2096,8 @@ void *tdefl_write_image_to_png_file_in_memory(const void *pImage, int w, int h, 
       FILE* pFile = NULL;
 		#ifdef _MSC_VER
 			_wfopen_s(&pFile, utf8::utf8::decode(pFilename).c_str(), utf8::utf8::decode(pMode).c_str());
-		#else 
-			fopen_s(&pFile, pFilename, pMode);
+		#else
+			_wfopen_s(&pFile, std::filesystem::u8path(pFilename).c_str(), std::filesystem::u8path(pMode).c_str());
 		#endif
       return pFile;
     }
@@ -2307,7 +2310,13 @@ static mz_bool mz_zip_get_file_modified_time(const char *pFilename, mz_uint16 *p
 #else
   struct MZ_FILE_STAT_STRUCT file_stat;
   // On Linux with x86 glibc, this call will fail on large files (>= 0x80000000 bytes) unless you compiled with _LARGEFILE64_SOURCE. Argh.
+  #ifdef _MSC_VER
+  if (_wstat(utf8::utf8::decode(pFilename).c_str(), &file_stat) != 0)
+  #elif defined(__MINGW64__)
+  if (_wstat(std::filesystem::u8path(pFilename).c_str(), &file_stat) != 0)
+  #else
   if (MZ_FILE_STAT(pFilename, &file_stat) != 0)
+  #endif
     return MZ_FALSE;
   mz_zip_time_to_dos_time(file_stat.st_mtime, pDOS_time, pDOS_date);
 #endif // #ifdef MINIZ_NO_TIME

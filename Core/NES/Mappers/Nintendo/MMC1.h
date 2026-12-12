@@ -1,10 +1,65 @@
 #pragma once
 #include "pch.h"
 #include "NES/BaseMapper.h"
+#include "NES/NesConsole.h"
 #include "Utilities/Serializer.h"
 
 class MMC1 : public BaseMapper
 {
+public:
+	struct AudioState
+	{
+		uint8_t WriteBuffer, ShiftCount, ChrReg0, ChrReg1, PrgReg;
+		bool WramDisable, ChrMode, PrgMode, SlotSelect;
+		uint16_t LastChrReg;
+		uint64_t CyclesSinceWrite;
+	};
+
+	bool CanReplayAudio() const
+	{
+		// The replay snapshots one physical RAM window.
+		uint32_t ramSize = _saveRamSize + _workRamSize;
+		return (ramSize == 0 || ramSize == 0x2000) && (_saveRamSize == 0 || _workRamSize == 0);
+	}
+
+	unique_ptr<MMC1> CreateAudioMapper(NesConsole* console) const
+	{
+		auto mapper = std::make_unique<MMC1>();
+		mapper->InitializeAudioCpuMemory(console, *this);
+		mapper->_forceWramOn = _forceWramOn;
+		return mapper;
+	}
+
+	AudioState GetAudioState() const
+	{
+		return { _writeBuffer, _shiftCount, _chrReg0, _chrReg1, _prgReg, _wramDisable,
+			_chrMode, _prgMode, _slotSelect, _lastChrReg, _console->GetMasterClock() - _lastWriteCycle };
+	}
+
+	void SetAudioState(const AudioState& state)
+	{
+		_writeBuffer = state.WriteBuffer;
+		_shiftCount = state.ShiftCount;
+		_chrReg0 = state.ChrReg0;
+		_chrReg1 = state.ChrReg1;
+		_prgReg = state.PrgReg;
+		_wramDisable = state.WramDisable;
+		_chrMode = state.ChrMode;
+		_prgMode = state.PrgMode;
+		_slotSelect = state.SlotSelect;
+		_lastChrReg = state.LastChrReg;
+		_lastWriteCycle = _console->GetMasterClock() - state.CyclesSinceWrite;
+		UpdateState();
+	}
+
+	uint8_t* GetAudioWorkRam() const
+	{
+		if(_saveRamSize != 0) {
+			return _saveRam;
+		}
+		return _workRamSize != 0 ? _workRam : nullptr;
+	}
+
 protected:
 	uint8_t _writeBuffer = 0;
 	uint8_t _shiftCount = 0;
@@ -61,11 +116,13 @@ protected:
 	{
 		switch(addr & 0xE000) {
 			case 0x8000:
-				switch(val & 0x03) {
-					case 0: SetMirroringType(MirroringType::ScreenAOnly); break;
-					case 1: SetMirroringType(MirroringType::ScreenBOnly); break;
-					case 2: SetMirroringType(MirroringType::Vertical); break;
-					case 3: SetMirroringType(MirroringType::Horizontal); break;
+				if(_emu) {
+					switch(val & 0x03) {
+						case 0: SetMirroringType(MirroringType::ScreenAOnly); break;
+						case 1: SetMirroringType(MirroringType::ScreenBOnly); break;
+						case 2: SetMirroringType(MirroringType::Vertical); break;
+						case 3: SetMirroringType(MirroringType::Horizontal); break;
+					}
 				}
 				_slotSelect = (val & 0x04) != 0;
 				_prgMode = (val & 0x08) != 0;
@@ -183,6 +240,10 @@ protected:
 			}
 		}
 
+		// The audio CPU copy only maps PRG and cartridge RAM.
+		if(!_emu) {
+			return;
+		}
 		if(_chrMode) {
 			SelectChrPage(0, _chrReg0);
 			SelectChrPage(1, _chrReg1);

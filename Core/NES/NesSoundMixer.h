@@ -48,6 +48,7 @@ private:
 	uint32_t _clockRate = 0;
 
 	bool _hasPanning = false;
+	bool _deferOutput = false;
 
 	__forceinline double GetChannelOutput(AudioChannel channel, bool forRightChannel);
 	__forceinline int16_t GetOutputVolume(bool forRightChannel);
@@ -65,6 +66,11 @@ public:
 	void Reset();
 
 	void PlayAudioBuffer(uint32_t cycle);
+	void PlayBufferedAudio();
+	void DiscardBufferedAudio() { _sampleCount = 0; }
+	void DeferOutput() { _deferOutput = true; }
+	void FinishDeferredOutput(bool play);
+	bool HasAudibleSamples() const;
 	void AddDelta(AudioChannel channel, uint32_t time, int16_t delta);
 
 	void Serialize(Serializer& s) override;

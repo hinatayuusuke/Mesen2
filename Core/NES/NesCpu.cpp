@@ -17,7 +17,7 @@
 
 NesCpu::NesCpu(NesConsole* console)
 {
-	_emu = console->GetEmulator();
+	_emu = console->IsAudioOnly() ? nullptr : console->GetEmulator();
 	_console = console;
 	_memoryManager = _console->GetMemoryManager();
 
@@ -170,7 +170,9 @@ void NesCpu::Reset(bool softReset, ConsoleRegion region)
 void NesCpu::Exec()
 {
 #ifndef DUMMYCPU
-	_emu->ProcessInstruction<CpuType::Nes>();
+	if(_emu) {
+		_emu->ProcessInstruction<CpuType::Nes>();
+	}
 #endif
 
 	uint8_t opCode = GetOPCode();
@@ -180,6 +182,47 @@ void NesCpu::Exec()
 
 	if(_prevRunIrq || _prevNeedNmi) {
 		IRQ();
+	}
+}
+
+void NesCpu::RunIdleCycles(uint32_t cycles)
+{
+	for(uint32_t i = 0; i < cycles; i++) {
+		StartCpuCycle(true);
+		EndCpuCycle(true);
+	}
+}
+
+void NesCpu::RunAudioIdleCycles(uint32_t cycles)
+{
+	const uint64_t end = _state.CycleCount + cycles;
+	while(_state.CycleCount < end) {
+		// A DMC read costs up to four cycles. At the boundary, leave it
+		// pending for the next read instead of overrunning the audio frame.
+		if(_dmcDmaRunning && _needHalt && end - _state.CycleCount >= 4) {
+			ProcessPendingDma(0, MemoryOperationType::DummyRead);
+		} else {
+			StartCpuCycle(true);
+			EndCpuCycle(true);
+		}
+	}
+}
+
+void NesCpu::SerializeAudioDmc(Serializer& s)
+{
+	bool running = _dmcDmaRunning;
+	bool halt = running && _needHalt;
+	bool dummy = running && _needDummyRead;
+	bool abort = running && _abortDmcDma;
+	if(!s.IsSaving()) {
+		running = halt = dummy = abort = false;
+	}
+	SV(running); SV(halt); SV(dummy); SV(abort);
+	if(!s.IsSaving()) {
+		_dmcDmaRunning = running;
+		_needHalt = running && halt;
+		_needDummyRead = running && dummy;
+		_abortDmcDma = running && abort;
 	}
 }
 
@@ -206,7 +249,9 @@ void NesCpu::IRQ()
 		SetPC(MemoryReadWord(NesCpu::NMIVector));
 
 #ifndef DUMMYCPU
-		_emu->ProcessInterrupt<CpuType::Nes>(originalPc, _state.PC, true);
+		if(_emu) {
+			_emu->ProcessInterrupt<CpuType::Nes>(originalPc, _state.PC, true);
+		}
 #endif
 	} else {
 		Push((uint8_t)(PS() | PSFlags::Reserved));
@@ -215,7 +260,9 @@ void NesCpu::IRQ()
 		SetPC(MemoryReadWord(NesCpu::IRQVector));
 
 #ifndef DUMMYCPU
-		_emu->ProcessInterrupt<CpuType::Nes>(originalPc, _state.PC, false);
+		if(_emu) {
+			_emu->ProcessInterrupt<CpuType::Nes>(originalPc, _state.PC, false);
+		}
 #endif
 	}
 }
@@ -298,7 +345,9 @@ uint16_t NesCpu::FetchOperand()
 void NesCpu::EndCpuCycle(bool forRead)
 {
 	_masterClock += forRead ? (_endClockCount + 1) : (_endClockCount - 1);
-	_console->GetPpu()->Run(_masterClock - _ppuOffset);
+	if(auto* ppu = _console->GetPpu()) {
+		ppu->Run(_masterClock - _ppuOffset);
+	}
 
 	//"The internal signal goes high during φ1 of the cycle that follows the one where the edge is detected,
 	//and stays high until the NMI has been handled. "
@@ -321,7 +370,9 @@ void NesCpu::EndCpuCycle(bool forRead)
 void NesCpu::StartCpuCycle(bool forRead)
 {
 	_masterClock += forRead ? (_startClockCount - 1) : (_startClockCount + 1);
-	_console->GetPpu()->Run(_masterClock - _ppuOffset);
+	if(auto* ppu = _console->GetPpu()) {
+		ppu->Run(_masterClock - _ppuOffset);
+	}
 	_state.CycleCount++;
 	_console->ProcessCpuClock();
 }
@@ -339,7 +390,8 @@ void NesCpu::ProcessPendingDma(uint16_t readAddress, MemoryOperationType opType)
 	}
 
 	uint16_t prevReadAddress = readAddress;
-	bool enableInternalRegReads = (readAddress & 0xFFE0) == 0x4000;
+	// The isolated audio processor has no game I/O bus to contend with.
+	bool enableInternalRegReads = !_console->IsAudioOnly() && (readAddress & 0xFFE0) == 0x4000;
 	_needHalt = false;
 
 	StartCpuCycle(true);
@@ -385,12 +437,14 @@ void NesCpu::ProcessPendingDma(uint16_t readAddress, MemoryOperationType opType)
 				//DMC DMA is ready to read a byte (both halt and dummy read cycles were performed before this)
 				processCycle();
 				_isDmcDmaRead = true; //used by debugger to distinguish between dmc and oam/dummy dma reads
-				readValue = ProcessDmaRead(_console->GetApu()->GetDmcReadAddress(), prevReadAddress, enableInternalRegReads);
+				uint16_t address = _console->GetApu()->GetDmcReadAddress();
+				readValue = ProcessDmaRead(address, prevReadAddress, enableInternalRegReads);
 				_isDmcDmaRead = false;
 				EndCpuCycle(true);
 				_dmcDmaRunning = false;
 				_abortDmcDma = false;
 				_console->GetApu()->SetDmcReadBuffer(readValue);
+				_memoryManager->TraceDmcRead(address, readValue);
 				//On later CPUs, a DMC DMA may start immediately after another DMC DMA. We need to
 				//call ProcessPendingDma again to handle the behavior of the halt cycle. This
 				//allows the second DMA to clock the joypads again on NES-behavior consoles.
@@ -569,7 +623,7 @@ void NesCpu::HLT()
 	_prevNeedNmi = false;
 
 #if !defined(DUMMYCPU)
-	if(!_crashed) {
+	if(_emu && !_crashed) {
 		_crashed = true;
 		MessageManager::DisplayMessage("Error", "GameCrash", "Invalid OP code - CPU crashed.");
 		_emu->BreakIfDebugging(CpuType::Nes, BreakSource::NesBreakOnCpuCrash);

@@ -1,3 +1,5 @@
+[RetroArch 版 Mesen2 Turbo の導入と使い方](TURBO-ja.md)
+
 # Mesen Community Edition
 
 Mesen is a multi-system emulator for Windows, Linux, and macOS. It supports NES, SNES, Game Boy (GB/SGB/GBC), Game Boy Advance, PC Engine, SMS/Game Gear, and WonderSwan (WS/WSC).

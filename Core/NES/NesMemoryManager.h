@@ -4,6 +4,7 @@
 
 #include "NES/INesMemoryHandler.h"
 #include "NES/NesTypes.h"
+#include "NES/NesConsole.h"
 #include "NES/OpenBusHandler.h"
 #include "NES/BaseMapper.h"
 #include "Shared/Emulator.h"
@@ -16,6 +17,16 @@ class CheatManager;
 class Emulator;
 class NesConsole;
 
+class INesAudioTrace
+{
+public:
+	virtual void OnRead(uint16_t address, uint8_t value, MemoryOperationType operation) = 0;
+	virtual void OnWrite(uint16_t address, uint8_t value) = 0;
+	virtual void OnDmcRead(uint16_t address, uint8_t value) {}
+protected:
+	~INesAudioTrace() = default;
+};
+
 class NesMemoryManager : public ISerializable
 {
 private:
@@ -27,6 +38,7 @@ private:
 	CheatManager* _cheatManager = nullptr;
 	NesConsole* _console = nullptr;
 	BaseMapper* _mapper = nullptr;
+	INesAudioTrace* _audioTrace = nullptr;
 
 	uint8_t* _internalRam = nullptr;
 	uint32_t _internalRamSize = 0;
@@ -56,12 +68,19 @@ public:
 	void DebugWrite(uint16_t addr, uint8_t value, bool disableSideEffects = true);
 
 	uint8_t* GetInternalRam();
+	void SetAudioTrace(INesAudioTrace* trace) { _audioTrace = trace; }
+	void TraceDmcRead(uint16_t address, uint8_t value)
+	{
+		if(_audioTrace) {
+			_audioTrace->OnDmcRead(address, value);
+		}
+	}
 
 	template<NesCpuBusType busType = NesCpuBusType::Both>
 	__forceinline uint8_t Read(uint16_t addr, MemoryOperationType operationType = MemoryOperationType::Read)
 	{
 		uint8_t value;
-		if(addr >= 0x6000) {
+		if(_mapper && addr >= 0x6000) {
 			//Reading from 0x6000+ is by far the most common CPU operation (e.g CPU loading ROM to execute)
 			//The mapper is always mapped in this address range, allowing us to directly call the
 			//mapper's read function here, which allows it to be inlined and skips a virtual function call
@@ -70,10 +89,18 @@ public:
 		} else {
 			value = _ramReadHandlers[addr]->ReadRam(addr);
 		}
-		if(_cheatManager->HasCheats<CpuType::Nes>()) {
+		if(_cheatManager && _cheatManager->HasCheats<CpuType::Nes>()) {
 			_cheatManager->ApplyCheat<CpuType::Nes>(addr, value);
 		}
-		_emu->ProcessMemoryRead<CpuType::Nes>(addr, value, operationType);
+		if(_emu) {
+			_emu->ProcessMemoryRead<CpuType::Nes>(addr, value, operationType);
+			if(operationType == MemoryOperationType::ExecOpCode && _console->HasTurboAudioProfile()) {
+				_console->ObserveTurboAudioInstruction(addr, value);
+			}
+		}
+		if(_audioTrace) {
+			_audioTrace->OnRead(addr, value, operationType);
+		}
 
 		_openBusHandler.SetOpenBus<busType>(value, addr == 0x4015);
 

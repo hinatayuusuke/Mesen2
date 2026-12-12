@@ -34,6 +34,7 @@ private:
 	bool _mouseButtons[3] = { false, false, false };
 	bool _supportsInputBitmasks = false;
 	bool _wasPushed[16] = { };
+	bool _frozen = false;
 
 	bool ProcessAction(uint32_t button)
 	{
@@ -117,9 +118,26 @@ public:
         _supportsInputBitmasks = supportsInputBitmasks;
     }
 
+	// The NES polls its controllers on a scanline in each internal frame.
+	// Sample the frontend once and reserve just the selected toggle button.
+	bool BeginNesFrame(unsigned button, bool reserve)
+	{
+		RefreshState();
+		_frozen = true;
+		uint16_t mask = uint16_t(1u << button);
+		bool pressed = (_joypadButtons[0] & mask) != 0;
+		if(reserve) {
+			_joypadButtons[0] &= ~mask;
+		}
+		return pressed;
+	}
+
+	void EndNesFrame() { _frozen = false; }
+
     // Inherited via IKeyManager
     virtual void RefreshState() override
     {
+        if(_frozen) return;
         // One-time init for optional raw-button probing when bitmasks report zero.
         // Set MESEN_LIBRETRO_RAWBTN_FRAMES to a positive integer to enable probing
         // individual buttons for that many frames (e.g., export MESEN_LIBRETRO_RAWBTN_FRAMES=120).
@@ -299,8 +317,8 @@ public:
             // old implementation assumed (port<<8) | (retroKey+1)
             int port = (keyCode >> 8) & 0xFF;
             int retroKey = (keyCode & 0xFF) - 1;
-            if(retroKey < 0) return false;
-            if(_supportsInputBitmasks) {
+            if(retroKey < 0 || retroKey >= 16 || port >= 5) return false;
+            if(_frozen || _supportsInputBitmasks) {
                 // bitmask path
                 return (_joypadButtons[port] & (1 << retroKey)) != 0;
             }

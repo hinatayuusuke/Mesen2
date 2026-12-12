@@ -24,6 +24,8 @@
 #include "NES/Mappers/VsSystem/VsControlManager.h"
 #include "NES/Mappers/NSF/NsfMapper.h"
 #include "NES/Mappers/FDS/Fds.h"
+#include "NES/NesTurboAudio.h"
+#include "NES/NesTurboAudioAuto.h"
 #include "Shared/Emulator.h"
 #include "Shared/Audio/SoundMixer.h"
 #include "Shared/SaveStateManager.h"
@@ -40,6 +42,20 @@
 NesConsole::NesConsole(Emulator* emu)
 {
 	_emu = emu;
+}
+
+NesConsole::NesConsole(Emulator* emu, INesMemoryHandler& audioProgram) : NesConsole(emu)
+{
+	_audioOnly = true;
+	_region = ConsoleRegion::Ntsc;
+	_mixer.reset(new NesSoundMixer(this));
+	_memoryManager.reset(new NesMemoryManager(this, nullptr));
+	_cpu.reset(new NesCpu(this));
+	_apu.reset(new NesApu(this));
+	_memoryManager->RegisterIODevice(&audioProgram);
+	_memoryManager->RegisterIODevice(_apu.get());
+	_apu->SetRegion(_region);
+	_mixer->Reset();
 }
 
 NesConsole::~NesConsole()
@@ -62,6 +78,11 @@ NesConfig& NesConsole::GetNesConfig()
 
 void NesConsole::ProcessCpuClock()
 {
+	if(_audioOnly) {
+		_apu->ProcessCpuClock();
+		return;
+	}
+
 	if(_mapper->HasCpuClockHook()) {
 		_mapper->ProcessCpuClock();
 	}
@@ -69,6 +90,51 @@ void NesConsole::ProcessCpuClock()
 	_apu->ProcessCpuClock();
 	if(_controlManager->HasPendingWrites()) {
 		_controlManager->ProcessWrites();
+	}
+}
+
+bool NesConsole::UsesNesTurboAudio() const
+{
+	return _turboAudio && _turboAudio->IsActive();
+}
+
+void NesConsole::ObserveTurboAudioInstruction(uint16_t address, uint8_t opcode)
+{
+	if(_turboAudioAuto && (_turboAudio->_profile.Mmc3 || !_turboAudio->_profile.Commands.empty())) {
+		_turboAudioAuto->ObserveInstruction(address);
+	}
+	_turboAudio->ObserveSourceInstruction(address, opcode);
+}
+
+void NesConsole::ObserveTurboAudioWrite(uint16_t address, uint8_t value)
+{
+	if(_turboAudioAuto) {
+		_turboAudioAuto->ObserveWrite(address, value);
+	}
+	if(_audioReplayHash && NesTurboAudio::IsApuWrite(address)) {
+		NesTurboAudioAuto::HashWrite(*_audioReplayHash, GetMasterClock(), address, value);
+	}
+	if(_turboAudio) {
+		_turboAudio->ObserveSourceWrite(address, value);
+	}
+}
+
+bool NesConsole::TracksTurboAudioRam() const
+{
+	return _turboAudio && (_turboAudio->TracksSharedRam() ||
+		(_turboAudioAuto && _turboAudioAuto->IsRecording() && !_turboAudio->_profile.Inputs.empty()));
+}
+
+void NesConsole::SetAutomaticTurboAudioAnalysis(bool enabled)
+{
+	if(!_turboAudioAuto) {
+		return;
+	}
+	if(enabled) {
+		_controlManager->RegisterInputRecorder(_turboAudioAuto.get());
+	} else {
+		_controlManager->UnregisterInputRecorder(_turboAudioAuto.get());
+		_turboAudioAuto->Suspend();
 	}
 }
 
@@ -99,6 +165,13 @@ bool NesConsole::IsVsMainConsole()
 
 void NesConsole::Serialize(Serializer& s)
 {
+	if(!s.IsSaving() && _turboAudioAuto) {
+		_turboAudioAuto->Interrupt();
+	}
+	if(!s.IsSaving() && _turboAudio) {
+		_turboAudio->Reset();
+	}
+
 	SV(_cpu);
 	SV(_ppu);
 	SV(_memoryManager);
@@ -138,6 +211,13 @@ optional<SaveStateCompatInfo> NesConsole::ValidateSaveStateCompatibility(Seriali
 
 void NesConsole::Reset()
 {
+	if(_turboAudioAuto) {
+		_turboAudioAuto->Interrupt();
+	}
+	if(_turboAudio) {
+		_turboAudio->Reset();
+	}
+
 	_memoryManager->Reset(true);
 
 	_ppu->Reset(true);
@@ -228,6 +308,23 @@ LoadRomResult NesConsole::LoadRom(VirtualFile& romFile)
 		_controlManager->Reset(false);
 		_cpu->Reset(false, _region);
 		_mapper->OnAfterResetPowerOn();
+		if(!_hdAudioDevice && !_vsMainConsole && !_vsSubConsole) {
+			bool audioReplay = _emu->GetSettings()->CheckFlag(EmulationFlags::NesAudioReplay);
+			if(!audioReplay) {
+				_turboAudio = NesTurboAudio::Create(*this, romData);
+			}
+			if(NesTurboAudioProfile::CanRecord(romData) &&
+				(romData.Info.MapperID == 0 || NesTurboAudio::GetAudioMapper(*this))) {
+				_turboAudioImageHash = SHA1::GetHash(romData.RawData);
+				_turboAudioProgramHash = NesTurboAudioProfile::ProgramImageHash(romData);
+				if(!audioReplay && (!_turboAudio || _turboAudio->_profile.Analyzed())) {
+					_turboAudioAuto.reset(new NesTurboAudioAuto(*this, romData.RawData, romFile.GetFileName()));
+					if(_emu->GetSettings()->CheckFlag(EmulationFlags::NesAutoAudio)) {
+						SetAutomaticTurboAudioAnalysis(true);
+					}
+				}
+			}
+		}
 	}
 	return result;
 }
@@ -303,6 +400,17 @@ void NesConsole::InternalRunFrame()
 {
 	UpdateRegion();
 
+	if(_turboAudioAuto) {
+		_turboAudioAuto->BeginFrame();
+	}
+	if(_turboAudio) {
+		_turboAudio->BeginFrame();
+		if(_turboAudio->_profile.Mmc3 && _turboAudio->_frameSpeed) {
+			// Keep native samples available until the compensated frame is ready.
+			_mixer->DeferOutput();
+		}
+	}
+
 	uint32_t frame = _ppu->GetFrameCount();
 
 	if(_nextFrameOverclockDisabled) {
@@ -321,6 +429,14 @@ void NesConsole::InternalRunFrame()
 
 	_mapper->EndFrame();
 	_apu->EndFrame();
+
+	if(_turboAudio) {
+		_turboAudio->EndFrame();
+	}
+	_mixer->FinishDeferredOutput(!UsesNesTurboAudio());
+	if(_turboAudioAuto) {
+		_turboAudioAuto->EndFrame();
+	}
 
 	if(!_nextFrameOverclockDisabled) {
 		//Re-update timings to allow overclocking

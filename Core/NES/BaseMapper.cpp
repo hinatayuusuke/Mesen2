@@ -786,6 +786,24 @@ void BaseMapper::InitSpecificMapper(RomData& romData)
 	InitMapper(romData);
 }
 
+void BaseMapper::InitializeAudioCpuMemory(NesConsole* console, const BaseMapper& source)
+{
+	_console = console;
+	_romInfo = source._romInfo;
+	_prgSize = source._prgSize;
+	_prgRom = new uint8_t[_prgSize];
+	memcpy(_prgRom, source._prgRom, _prgSize);
+
+	_saveRamSize = source._saveRamSize;
+	_workRamSize = source._workRamSize;
+	_saveRam = new uint8_t[_saveRamSize]{};
+	_workRam = new uint8_t[_workRamSize]{};
+
+	_hasBusConflicts = source._hasBusConflicts;
+	UpdatePageSizes();
+	AddRegisterRange(RegisterStartAddress(), RegisterEndAddress(), MemoryOperation::Any);
+}
+
 BaseMapper::BaseMapper()
 {
 }
@@ -916,7 +934,7 @@ void BaseMapper::WriteRam(uint16_t addr, uint8_t value)
 	if(_isWriteRegisterAddr[addr]) {
 		if(_hasBusConflicts) {
 			uint8_t prgValue = _prgPages[addr >> 8][(uint8_t)addr];
-			if(value != prgValue) {
+			if(_emu && value != prgValue) {
 				_emu->BreakIfDebugging(CpuType::Nes, BreakSource::NesBusConflict);
 			}
 			value &= prgValue;
@@ -1041,7 +1059,11 @@ AddressInfo BaseMapper::GetAbsoluteAddress(uint16_t relativeAddr)
 		info.Address = relativeAddr & _internalRamMask;
 		info.Type = MemoryType::NesInternalRam;
 	} else {
-		uint8_t* addr = _prgPages[relativeAddr >> 8] + (uint8_t)relativeAddr;
+		uint8_t* page = _prgPages[relativeAddr >> 8];
+		if(!page) {
+			return { -1, MemoryType::None };
+		}
+		uint8_t* addr = page + (uint8_t)relativeAddr;
 		if(addr >= _prgRom && addr < _prgRom + _prgSize) {
 			info.Address = (uint32_t)(addr - _prgRom);
 			info.Type = MemoryType::NesPrgRom;

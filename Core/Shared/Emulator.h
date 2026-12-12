@@ -195,6 +195,8 @@ public:
 	void OnBeforePause(bool clearAudioBuffer);
 
 	bool LoadRom(VirtualFile romFile, VirtualFile patchFile, bool stopRom = true, bool forPowerCycle = false);
+	bool LoadNesAudioReplay(VirtualFile romFile, const NesConfig& config);
+	void SetNesAutoAudio(bool enabled);
 	RomInfo& GetRomInfo() { return _rom; }
 	string GetHash(HashType type);
 	uint32_t GetCrc32();

@@ -34,7 +34,7 @@ MACHINE := $(shell $(CXX) -dumpmachine)
 ifeq ($(platform),libnx)
 	#Nintendo Switch builds a static library that gets linked into RetroArch
 	MESENOS := libnx
-	STATICLIB := mesen2_libretro_libnx.a
+	STATICLIB := mesen2_turbo_libretro_libnx.a
 	#gnu++17 rather than the global --std=c++17 (CXXFLAGS puts MESENFLAGS after
 	#it, so this wins). __STRICT_ANSI__ is what hurts here, in two places:
 	#newlib keeps __BSD_VISIBLE/__MISC_VISIBLE at 0 without _DEFAULT_SOURCE,
@@ -51,9 +51,9 @@ ifeq ($(platform),libnx)
 	LINKCHECKUNRESOLVED :=
 else ifeq ($(platform),libounce)
 	MESENOS := libounce
-	NRONAME := mesen2_libretro_libounce.nro
-	ELFNAME := mesen2_libretro_libounce.elf
-	SONAME  := mesen2_libretro_libounce.nro
+	NRONAME := mesen2_turbo_libretro_libounce.nro
+	ELFNAME := mesen2_turbo_libretro_libounce.elf
+	SONAME  := mesen2_turbo_libretro_libounce.nro
 	MESENFLAGS += -DSWITCH=1 -D__SWITCH__ -D__SWITCH2__ -DHAVE_LIBNX -D_LARGEFILE_SOURCE -std=gnu++17
 	MESENFLAGS += $(SWITCH2_SHARED_ARCH)
 	MESENFLAGS += -ffunction-sections -fdata-sections
@@ -65,7 +65,7 @@ else ifeq ($(platform),libounce)
 	LINKCHECKUNRESOLVED :=
 else ifneq ($(findstring mingw,$(MACHINE)),)
 	MESENOS := windows
-	SHAREDLIB := mesen2_libretro.dll
+	SHAREDLIB := mesen2_turbo_libretro.dll
 	LINKCHECKUNRESOLVED := -Wl,--no-undefined
 	STATICLINK := true
 	LINKOPTIONS += -static
@@ -73,33 +73,33 @@ else ifneq ($(findstring mingw,$(MACHINE)),)
 	LIBS += -lws2_32 -liphlpapi -lole32 -loleaut32 -luuid -lwinmm
 else ifeq ($(UNAME_S),Linux)
 	MESENOS := linux
-	SHAREDLIB := mesen2_libretro.so
+	SHAREDLIB := mesen2_turbo_libretro.so
 else ifeq ($(UNAME_S),Darwin)
 	MESENOS := osx
 	ifeq ($(platform),ios9)
 		LIBRETRO_APPLE_PLATFORM := arm64-apple-ios9.0
 		LIBRETRO_APPLE_ISYSROOT := $(shell xcodebuild -version -sdk iphoneos Path)
-		SHAREDLIB := mesen2_libretro_ios.dylib
+		SHAREDLIB := mesen2_turbo_libretro_ios.dylib
 		MESENFLAGS += -target $(LIBRETRO_APPLE_PLATFORM)
 		MESENFLAGS += -isysroot $(LIBRETRO_APPLE_ISYSROOT)
       MESENFLAGS += -DLUA_USE_IOS
 	else ifeq ($(platform),ios-arm64)
 		LIBRETRO_APPLE_PLATFORM := arm64-apple-ios13.0
 		LIBRETRO_APPLE_ISYSROOT := $(shell xcodebuild -version -sdk iphoneos Path)
-		SHAREDLIB := mesen2_libretro_ios.dylib
+		SHAREDLIB := mesen2_turbo_libretro_ios.dylib
 		MESENFLAGS += -target $(LIBRETRO_APPLE_PLATFORM)
 		MESENFLAGS += -isysroot $(LIBRETRO_APPLE_ISYSROOT)
       MESENFLAGS += -DLUA_USE_IOS
 	else ifeq ($(platform),tvos-arm64)
 		LIBRETRO_APPLE_PLATFORM := arm64-apple-tvos13.0
 		LIBRETRO_APPLE_ISYSROOT := $(shell xcodebuild -version -sdk appletvos Path)
-		SHAREDLIB := mesen2_libretro_tvos.dylib
+		SHAREDLIB := mesen2_turbo_libretro_tvos.dylib
 		MESENFLAGS += -target $(LIBRETRO_APPLE_PLATFORM)
 		MESENFLAGS += -isysroot $(LIBRETRO_APPLE_ISYSROOT)
       MESENFLAGS += -DLUA_USE_IOS
 	else ifeq ($(platform),osx)
 		LIBRETRO_APPLE_ISYSROOT := $(shell xcodebuild -version -sdk macosx Path)
-		SHAREDLIB := mesen2_libretro.dylib
+		SHAREDLIB := mesen2_turbo_libretro.dylib
 		MESENFLAGS += -mmacosx-version-min=10.15
 		MESENFLAGS += -isysroot $(LIBRETRO_APPLE_ISYSROOT)
 		ifeq ($(arch),arm)
@@ -109,14 +109,14 @@ else ifeq ($(UNAME_S),Darwin)
 		endif
 		MESENFLAGS += -target $(LIBRETRO_APPLE_PLATFORM)
 	else
-		SHAREDLIB := mesen2_libretro.dylib
+		SHAREDLIB := mesen2_turbo_libretro.dylib
 	endif
 	HAVE_LTO := 0
 	STATICLINK := false
 	LINKCHECKUNRESOLVED :=
 else ifeq ($(OS),Windows_NT)
 	MESENOS := windows
-	SHAREDLIB := mesen2_libretro.dll
+	SHAREDLIB := mesen2_turbo_libretro.dll
 endif
 
 ifneq ($(filter x86_64%,$(MACHINE)),)

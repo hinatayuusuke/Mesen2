@@ -1,0 +1,51 @@
+name: Mesen2 Turbo Win64
+on:
+  push:
+    branches: [mesence-turbo-libretro]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cross-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MinGW-w64
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix
+      - name: Build core and test host
+        run: |
+          make -f Makefile.libretro -j4 HAVE_LTO=0 MESENFLAGS=-O2 CC=x86_64-w64-mingw32-gcc-posix CXX=x86_64-w64-mingw32-g++-posix
+          x86_64-w64-mingw32-strip --strip-unneeded mesen2_turbo_libretro.dll
+          x86_64-w64-mingw32-g++-posix -std=c++17 -DRETRO_IMPORT_SYMBOLS -ILibretro -O2 -static Libretro/tests/turbo_smoke.cpp mesen2_turbo_libretro.dll -o smoke.exe
+          mkdir -p release/cores release/info
+          cp mesen2_turbo_libretro.dll release/cores/
+          cp Libretro/mesen2_turbo_libretro.info release/info/
+          cp LICENSE TURBO-ja.md release/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-input
+          path: |
+            release/
+            smoke.exe
+          retention-days: 1
+  windows-test:
+    needs: cross-build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-input
+      - name: Exercise the DLL with both RetroPad input APIs
+        shell: pwsh
+        run: |
+          Copy-Item release/cores/*.dll .
+          ./smoke.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./smoke.exe mask
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mesen2-Turbo-Win64
+          path: release/

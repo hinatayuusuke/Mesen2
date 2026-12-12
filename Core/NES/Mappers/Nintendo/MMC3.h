@@ -9,6 +9,56 @@
 
 class MMC3 : public BaseMapper
 {
+public:
+	struct AudioState
+	{
+		uint8_t BankSelect, PrgBank6, PrgBank7, RamProtect;
+	};
+
+	bool CanReplayAudio()
+	{
+		uint32_t ramSize = _saveRamSize + _workRamSize;
+		return _romInfo.MapperID == 4 && _romInfo.SubMapperID == 0 &&
+			(ramSize == 0 || ramSize == 0x2000) &&
+			(HasBattery() ? !_workRamSize : !_saveRamSize);
+	}
+
+	unique_ptr<MMC3> CreateAudioMapper(NesConsole* console) const
+	{
+		auto mapper = std::make_unique<MMC3>();
+		mapper->InitializeAudioCpuMemory(console, *this);
+		return mapper;
+	}
+
+	AudioState GetAudioState() const
+	{
+		return { _state.Reg8000, _registers[6], _registers[7], _state.RegA001 };
+	}
+
+	void SetAudioState(const AudioState& state)
+	{
+		_state.Reg8000 = state.BankSelect;
+		_registers[6] = state.PrgBank6;
+		_registers[7] = state.PrgBank7;
+		_state.RegA001 = state.RamProtect;
+		UpdateState();
+	}
+
+	uint8_t* GetAudioWorkRam() const
+	{
+		return _saveRamSize ? _saveRam : _workRamSize ? _workRam : nullptr;
+	}
+
+	bool AudioRamAccessible(bool write) const
+	{
+		return GetAudioWorkRam() && _wramEnabled && (!write || !_wramWriteProtected);
+	}
+
+	static bool IsAudioRegister(uint16_t address)
+	{
+		return (address & 0xE000) == 0x8000 || (address & 0xE001) == 0xA001;
+	}
+
 private:
 	uint8_t _currentRegister = 0;
 
@@ -174,7 +224,9 @@ protected:
 		}
 
 		UpdatePrgMapping();
-		UpdateChrMapping();
+		if(!_console->IsAudioOnly()) {
+			UpdateChrMapping();
+		}
 	}
 
 	void Serialize(Serializer& s) override

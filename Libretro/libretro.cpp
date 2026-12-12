@@ -21,6 +21,7 @@
 #include "LibretroKeyManager.h"
 #include "LibretroMessageManager.h"
 #include "libretro.h"
+#include "NesTurbo.h"
 #include "../Core/Shared/Audio/SoundMixer.h"
 
 #include "../Core/Shared/BaseControlManager.h"
@@ -249,6 +250,16 @@ static void RestorePceFirmwareStub(const string& createdPath, const string& back
 }
 static std::shared_ptr<LibretroKeyManager> _keyManager;
 static std::unique_ptr<LibretroMessageManager> _message_manager;
+static NesTurbo _turbo;
+static bool _compensated = false;
+static constexpr const char* TurboEnabled = "mesen2_turbo_enabled";
+static constexpr const char* TurboMultiplier = "mesen2_turbo_multiplier";
+static constexpr const char* TurboButton = "mesen2_turbo_button";
+// Indices are RETRO_DEVICE_ID_JOYPAD_*.
+static constexpr const char* TurboButtons[] = {
+	"B", "Y", "Select", "Start", "Up", "Down", "Left", "Right",
+	"A", "X", "L", "R", "L2", "R2", "L3", "R3"
+};
 static retro_audio_sample_batch_t _audioSampleBatch = nullptr;
 static retro_video_refresh_t _videoRefresh = nullptr;
 // Saved input callbacks (set by frontend before core may be ready)
@@ -336,7 +347,16 @@ public:
 		}
 
 		// Forward frames (bufferSize is frame count)
-		_audioSampleBatch((const int16_t*)outPtr, (size_t)bufferSize);
+		if(_turbo.Speed() > 100 && _console && _console->GetConsoleType() == ConsoleType::Nes) {
+			bool compensated = static_cast<NesConsole*>(_console.get())->UsesNesTurboAudio();
+			if(compensated != _compensated) {
+				_compensated = compensated;
+				if(logCallback) logCallback(RETRO_LOG_INFO, "%s", compensated ? "NES Turbo: normal-speed driver active.\n" : "NES Turbo: native audio fallback.\n");
+			}
+			_turbo.Append(outPtr, bufferSize, compensated);
+		} else {
+			_audioSampleBatch(outPtr, bufferSize);
+		}
 	}
 
 	void Stop() override {}
@@ -503,7 +523,8 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 		}
 
 		if(consoleType == ConsoleType::Nes) {
-			return matches(MesenRegion) || matches(MesenRamState) || matches(MesenOverclock) || matches(MesenOverclockType) ||
+			return matches(TurboEnabled) || matches(TurboMultiplier) || matches(TurboButton) ||
+				matches(MesenRegion) || matches(MesenRamState) || matches(MesenOverclock) || matches(MesenOverclockType) ||
 				matches(MesenFdsAutoSelectDisk) || matches(MesenFdsFastForwardLoad) || matches(MesenAllowInvalidInput) ||
 				matches(MesenRandomizeMapperPowerOnState) || matches(MesenRandomizeCpuPpuAlignment) || matches(MesenPalette) ||
 				matches(MesenNtscFilter) || matches(MesenOverscanLeft) || matches(MesenOverscanRight) ||
@@ -573,6 +594,7 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 		}
 
 		static const char* keys[] = {
+			TurboEnabled, TurboMultiplier, TurboButton,
 			MesenRegion, MesenRamState, MesenSortSavesBySystem, MesenOverclock, MesenOverclockType,
 			MesenFdsAutoSelectDisk, MesenFdsFastForwardLoad,
 			MesenAllowInvalidInput, MesenRandomizeMapperPowerOnState, MesenRandomizeCpuPpuAlignment,
@@ -644,7 +666,7 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 
 		// Create the emulator and initialize its subsystems
 		_emu.reset(new Emulator());
-		_emu->Initialize(); // sets up settings, video/audio subsystems, etc.
+		_emu->Initialize(false); // The frontend owns shortcuts and polling.
 		_emu->GetSettings()->GetPreferences().DisableGameSelectionScreen = true;
 		_emu->GetBatteryManager()->SetLibretroBatteryHandler(HandleLibretroBattery);
 
@@ -742,6 +764,14 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 		// Core Options v2: Definitions
 		static const retro_core_option_v2_definition option_defs[] = {
 			// System category
+			{ TurboEnabled, "System - NES Turbo", "NES Turbo", "Enable the speed toggle and automatic audio analysis. Starts at normal speed. Disable to restore the original button.", NULL, "system",
+				{{ "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL }}, "enabled" },
+			{ TurboMultiplier, "System - NES Turbo Speed", "NES Turbo Speed", "Game speed while the toggle is active. Supported music drivers play at normal speed.", NULL, "system",
+				{{ "100", "1x" }, { "150", "1.5x" }, { "200", "2x" }, { "250", "2.5x" }, { "300", "3x" }, { "400", "4x" }, { NULL, NULL }}, "200" },
+			{ TurboButton, "Input - NES Turbo Toggle", "NES Turbo Toggle", "Reserve one Port 1 RetroPad button for the toggle. Remap the physical button under Controls.", NULL, "input",
+				{{ "R3", NULL }, { "L3", NULL }, { "R2", NULL }, { "L2", NULL }, { "R", NULL }, { "L", NULL },
+				 { "X", NULL }, { "Y", NULL }, { "A", NULL }, { "B", NULL }, { "Select", NULL }, { "Start", NULL },
+				 { "Up", NULL }, { "Down", NULL }, { "Left", NULL }, { "Right", NULL }, { NULL, NULL }}, "R3" },
 			{ MesenRegion, "System - Region (restart required)", "Region", "Select NES region", NULL, "system",
 				{{ "Auto", "Auto" }, { "NTSC", "NTSC" }, { "PAL", "PAL" }, { "Dendy", "Dendy" }, { NULL, NULL }},
 				"Auto" },
@@ -1211,6 +1241,7 @@ void libretro_probe_inputs(const char* tag)
 
 	RETRO_API void retro_reset()
 	{
+		_turbo.ClearAudio();
 		_videoFilter.reset();
 		// Reset signature changed — call parameterless Reset if available
 		_console->Reset();
@@ -1316,6 +1347,21 @@ void libretro_probe_inputs(const char* tag)
 	{
 		_videoFilter.reset();
 		struct retro_variable var = { };
+		_turbo.Enabled = !readVariable(TurboEnabled, var) || std::strcmp(var.value, "disabled") != 0;
+		_turbo.Multiplier = 200;
+		if(readVariable(TurboMultiplier, var)) {
+			for(unsigned speed : {100u, 150u, 200u, 250u, 300u, 400u}) {
+				if(std::to_string(speed) == var.value) _turbo.Multiplier = speed;
+			}
+		}
+		_turbo.Button = RETRO_DEVICE_ID_JOYPAD_R3;
+		if(readVariable(TurboButton, var)) {
+			for(unsigned i = 0; i < 16; i++) {
+				if(std::strcmp(var.value, TurboButtons[i]) == 0) _turbo.Button = i;
+			}
+		}
+		_emu->SetNesAutoAudio(_turbo.Enabled);
+
 		NesConfig nesCfg = _emu->GetSettings()->GetNesConfig();
 		SnesConfig snesCfg = _emu->GetSettings()->GetSnesConfig();
 		VideoConfig videoCfg = _emu->GetSettings()->GetVideoConfig();
@@ -1927,26 +1973,14 @@ void libretro_probe_inputs(const char* tag)
 		_lastOverscan = overscan;
 	}
 
+	void update_input_descriptors();
+
 	RETRO_API void retro_run()
 	{
-		// ForceMaxSpeed flag API changed / unavailable here — skip fast-forward behavior for now.
-		if(false) {
-#if 0
-			//Skip frames to speed up emulation while still outputting at 50/60 fps (needed for FDS fast forward while loading)
-			_console->GetVideoRenderer()->SetSkipMode(true);
-			_console->GetSoundMixer()->SetSkipMode(true);
-			for(int i = 0; i < 9; i++) {
-				//Attempt to speed up to 1000% speed
-				_console->RunSingleFrame();
-			}
-			_console->GetVideoRenderer()->SetSkipMode(false);
-			_console->GetSoundMixer()->SetSkipMode(false);
-#endif
-		}
-
 		bool updated = false;
 		if(env_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) {
 			update_settings();
+			update_input_descriptors();
 			// Settings API moved; read flag from Emulator settings if available, otherwise skip.
 			bool hdPacksEnabled = false;
 			if(hdPacksEnabled != _hdPacksEnabled) {
@@ -1955,18 +1989,32 @@ void libretro_probe_inputs(const char* tag)
 			}
 		}
 
-		// Frame stepping: run a single emulated frame and submit video/audio to libretro callbacks.
 		if(_emu && _emu->GetConsole()) {
-			// Refresh input state before running the frame
 			auto consoleIf = _emu->GetConsole();
-
-			if(_keyManager) {
-			    consoleIf->GetControlManager()->UpdateInputState();
+			if(consoleIf->GetConsoleType() == ConsoleType::Nes && _keyManager) {
+				bool down = _keyManager->BeginNesFrame(_turbo.Button, _turbo.Enabled);
+				unsigned oldSpeed = _turbo.Speed();
+				unsigned frames = _turbo.Advance(down, _audioSampleRate);
+				_emu->GetSettings()->GetEmulationConfig().EmulationSpeed = _turbo.Speed();
+				if(oldSpeed != _turbo.Speed()) {
+					_compensated = false;
+					string text = "NES Turbo " + std::to_string(_turbo.Speed()) + "%";
+					retro_message message = { text.c_str(), 90 };
+					env_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+				}
+				for(unsigned i = 0; i < frames; i++) {
+					consoleIf->RunFrame();
+					_emu->OnBeforeSendFrame();
+				}
+				_keyManager->EndNesFrame();
+				if(_turbo.Speed() > 100) {
+					_turbo.Flush(_audioSampleBatch, consoleIf->GetFps());
+				}
+			} else {
+				if(_keyManager) consoleIf->GetControlManager()->UpdateInputState();
+				consoleIf->RunFrame();
+				_emu->OnBeforeSendFrame();
 			}
-
-			consoleIf->RunFrame();
-			// Allow emulator to run pre-frame hooks (UI, stats, etc.)
-			_emu->OnBeforeSendFrame();
 
 			// Get the PPU frame (core provides a 16-bit PPU buffer containing
 			// palette indices/intensity bits). Use the emulator's video filter
@@ -2100,6 +2148,7 @@ void libretro_probe_inputs(const char* tag)
 			std::stringstream ss(in);
 			auto res = _emu->Deserialize(ss, SaveStateManager::FileFormatVersion, true);
 			if(res == DeserializeResult::Success) {
+				_turbo.ClearAudio();
 				_videoFilter.reset();
 			}
 			return (res == DeserializeResult::Success);
@@ -2362,6 +2411,13 @@ void libretro_probe_inputs(const char* tag)
 				break;
 		}
 
+		if(consoleType == ConsoleType::Nes && _turbo.Enabled) {
+			desc.erase(std::remove_if(desc.begin(), desc.end(), [](const retro_input_descriptor& d) {
+				return d.port == 0 && d.id == _turbo.Button;
+			}), desc.end());
+			addDesc(0, _turbo.Button, "NES Turbo Toggle");
+		}
+
 		retro_input_descriptor end = { 0 };
 		desc.push_back(end);
 
@@ -2606,6 +2662,8 @@ void libretro_probe_inputs(const char* tag)
 
 	RETRO_API bool retro_load_game(const struct retro_game_info *game)
 	{
+		_turbo.Reset();
+		_compensated = false;
 		_videoFilter.reset();
 		logSgbDebugf("retro_load_game called: path=%s", game && game->path ? game->path : "(null)");
 		char *saveFolder = nullptr;
@@ -3136,6 +3194,9 @@ void libretro_probe_inputs(const char* tag)
 
 	RETRO_API void retro_unload_game()
 	{
+		_turbo.Reset();
+		_compensated = false;
+		if(_emu) _emu->GetSettings()->GetEmulationConfig().EmulationSpeed = 100;
 		if(_emu && _emu->GetConsole()) {
 			_emu->Stop(false, true);
 			_console.reset();
@@ -3176,8 +3237,8 @@ void libretro_probe_inputs(const char* tag)
 			}
 		}
 */
-		info->library_name = "Mesen2";
-		info->library_version = "2.0.0";
+		info->library_name = "Mesen2 Turbo";
+		info->library_version = "2.0.0-turbo.1";
 		info->need_fullpath = true;
 		
 		// Set valid extensions based on loaded console
@@ -3257,7 +3318,7 @@ void libretro_probe_inputs(const char* tag)
 		// TODO/FIXME: set these to something bigger when HD packs are implemented
 		info->geometry.max_width = 512;//256 * 8 * 4; // generous max (8x scale + 4x HD)
 		info->geometry.max_height = 480;//240 * 8 * 4;
-		float system_ar;
+		float system_ar = 0.0f;
 		if(_console) {
 			ConsoleType type = _console->GetConsoleType();
 			switch(type) {

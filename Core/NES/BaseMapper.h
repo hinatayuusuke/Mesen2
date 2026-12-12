@@ -170,6 +170,7 @@ protected:
 	void Serialize(Serializer& s) override;
 
 	void RestorePrgChrState();
+	void InitializeAudioCpuMemory(NesConsole* console, const BaseMapper& source);
 
 	void BaseProcessCpuClock();
 

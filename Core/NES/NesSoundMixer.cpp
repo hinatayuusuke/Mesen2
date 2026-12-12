@@ -47,6 +47,7 @@ void NesSoundMixer::Serialize(Serializer& s)
 
 void NesSoundMixer::Reset()
 {
+	_deferOutput = false;
 	_sampleCount = 0;
 
 	_previousOutputLeft = 0;
@@ -71,10 +72,11 @@ void NesSoundMixer::PlayAudioBuffer(uint32_t time)
 	EndFrame(time);
 
 	int16_t* out = _outputBuffer + (_sampleCount * 2);
-	size_t sampleCount = blip_read_samples(_blipBufLeft, out, NesSoundMixer::MaxSamplesPerFrame, 1);
+	const auto capacity = MaxSamplesPerFrame / 2 - _sampleCount;
+	size_t sampleCount = blip_read_samples(_blipBufLeft, out, static_cast<int>(capacity), 1);
 
 	if(_hasPanning) {
-		blip_read_samples(_blipBufRight, out + 1, NesSoundMixer::MaxSamplesPerFrame, 1);
+		blip_read_samples(_blipBufRight, out + 1, static_cast<int>(capacity), 1);
 	} else {
 		//Copy left channel to right channel (optimization - when no panning is used)
 		for(size_t i = 0; i < sampleCount * 2; i += 2) {
@@ -84,16 +86,46 @@ void NesSoundMixer::PlayAudioBuffer(uint32_t time)
 
 	_sampleCount += sampleCount;
 
-	if(_console->GetVsMainConsole()) {
-		//Keep samples in buffer if this is the VS dualsystem sub console - the main console will read them and play them
+	if(_console->GetVsMainConsole() || _console->IsAudioOnly() || _deferOutput) {
+		//The main VS console or the audio-only frame scheduler consumes these samples.
 		return;
 	}
 
-	NesConfig& cfg = _console->GetNesConfig();
 	if(_console->GetVsSubConsole()) {
 		ProcessVsDualSystemAudio();
 	}
 
+	if(_console->UsesNesTurboAudio()) {
+		_sampleCount = 0;
+		UpdateRates(false);
+	} else {
+		PlayBufferedAudio();
+	}
+}
+
+void NesSoundMixer::FinishDeferredOutput(bool play)
+{
+	if(!std::exchange(_deferOutput, false)) {
+		return;
+	}
+	if(play && _sampleCount) {
+		PlayBufferedAudio();
+	} else {
+		DiscardBufferedAudio();
+		UpdateRates(false);
+	}
+}
+
+bool NesSoundMixer::HasAudibleSamples() const
+{
+	return std::any_of(_outputBuffer, _outputBuffer + _sampleCount * 2, [](int16_t sample) {
+		return std::abs(sample) >= 8;
+	});
+}
+
+void NesSoundMixer::PlayBufferedAudio()
+{
+	NesConfig& cfg = _console->GetNesConfig();
 	switch(cfg.StereoFilter) {
 		case StereoFilterType::None: break;
 		case StereoFilterType::Delay: _stereoDelay.ApplyFilter(_outputBuffer, _sampleCount, _sampleRate, cfg.StereoDelay); break;
