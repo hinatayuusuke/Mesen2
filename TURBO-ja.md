@@ -30,6 +30,14 @@ RetroArch標準の早送りを同時に使うと、コアへの呼び出し自�
 
 ## ビルドとテスト
 
+Windowsでは、Visual StudioのC++ v143 x64ビルドツールとWindows SDKがあれば、リポジトリ直下で次を実行できます。.NET SDKやMinGWは不要です。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Build-Win64Libretro.ps1
+```
+
+個別ボタン・ビットマスク両方式のテスト後、`build\win64-libretro\Mesen2-Turbo-Win64.zip` にDLL・コア情報・説明書をまとめます。中間ファイルはスタンドアロン版と分離しています。C++ソースはUTF-8として読み込み、既存の警告は表示しつつエラー扱いを解除しています。
+
 ソースは [mesence-turbo-libretro](https://github.com/hinatayuusuke/Mesen2/tree/mesence-turbo-libretro) です。ライセンスは同梱の LICENSE を参照してください。LinuxでMinGW-w64のPOSIX版を使い、リポジトリ直下から次を実行します。
 
 ```sh
