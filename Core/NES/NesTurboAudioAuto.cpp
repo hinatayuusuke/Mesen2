@@ -344,7 +344,8 @@ void NesTurboAudioAuto::EndFrame()
 	if(_frame.TonalWrites && _console._turboAudio && !_console._turboAudio->_profile.Inputs.empty()) {
 		RecordKey(RamRecheck);
 	}
-	bool failed = _console._turboAudio && _console._turboAudio->_invalidProgram;
+	bool failed = _console._turboAudio &&
+		(_console._turboAudio->_invalidProgram || _console._turboAudio->_recoverableFallback);
 	if(failed && !_playbackFailed) {
 		// An unsupported execution path warrants a fresh window even when every
 		// individual APU writer was already seen in another scene.

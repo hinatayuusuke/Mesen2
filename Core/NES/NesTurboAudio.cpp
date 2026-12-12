@@ -180,6 +180,7 @@ NesTurboAudio::Channels NesTurboAudio::GetChannels(NesConsole& console)
 void NesTurboAudio::BeginFrame()
 {
 	_sourceCallsInFrame = 0;
+	_recoverableFallback = false;
 	_dmc.FallingBack = _dmc.Busy = false;
 	Emulator* emu = _console.GetEmulator();
 	uint32_t speed = emu->GetSettings()->GetEmulationSpeed();
@@ -230,6 +231,13 @@ void NesTurboAudio::DeferForDmc()
 	_dmc.LastBusyFrame = frame;
 	_dmc.FallingBack = _dmc.Busy = true;
 	_dmc.QuietFramesRemaining = _dmc.QuietFramesRequired;
+}
+
+void NesTurboAudio::FallBackForFrame(bool requestEvidence)
+{
+	Reset(!_profile.Mmc3);
+	_recoverableFallback = requestEvidence;
+	_resumeAfterFallback = _profile.Mmc3;
 }
 
 bool NesTurboAudio::StartAudio(bool forPlayback)
@@ -306,8 +314,8 @@ void NesTurboAudio::ObserveSourceInstruction(uint16_t address, uint8_t opcode)
 			if(_profile.Mmc3 && _insideDriverCall && opcode == 0x40 &&
 				_console.GetCpu()->GetState().SP <= _driverStackPointer) {
 				// The isolated CPU cannot reproduce an interrupt inside this call.
-				Reset();
-				_invalidProgram = true;
+				// A later call can still start from an uninterrupted live state.
+				FallBackForFrame(false);
 				return;
 			}
 			_sourceInstruction = address;
@@ -363,8 +371,8 @@ bool NesTurboAudio::QueueDriverEvent(const DriverEvent& event)
 		}
 	}
 	if(_driverEvents.size() >= 512) {
-		Reset();
-		_invalidProgram = true;
+		FallBackForFrame(_profile.Mmc3);
+		_invalidProgram = !_profile.Mmc3;
 		return false;
 	}
 	_driverEvents.push_back(event);
@@ -401,11 +409,6 @@ void NesTurboAudio::CaptureDriverCall(uint16_t address)
 		event.Stop = _profile.OutputBlock->End;
 		event.Periodic = true;
 	}
-	if(_profile.Mmc3 && event.Periodic && !event.Stop.first && ++_sourceCallsInFrame > 1) {
-		Reset();
-		_invalidProgram = true;
-		return;
-	}
 	BaseMapper* mapper = _profile.Banked() ? GetAudioMapper(_console) : nullptr;
 	if(_profile.Banked()) {
 		// Every entry is in DQ4's verified sound bank. The lower window is
@@ -418,8 +421,7 @@ void NesTurboAudio::CaptureDriverCall(uint16_t address)
 		event.Mapper = GetMapperState(*mapper);
 		event.Banks = GetPrgBanks(*mapper);
 		if(_profile.Analyzed() && !std::binary_search(_profile.Banks.begin(), _profile.Banks.end(), event.Banks)) {
-			Reset();
-			_invalidProgram = _profile.Mmc3;
+			FallBackForFrame(_profile.Mmc3);
 			return;
 		}
 	}
@@ -558,7 +560,7 @@ void NesTurboAudio::ObserveSourceWrite(uint16_t address, uint8_t value)
 			if(_profile.Analyzed() && (_sourceInstruction < 0x8000 ||
 				!std::binary_search(_profile.DirectWrites.begin(), _profile.DirectWrites.end(),
 					NesTurboAudioProfile::Routine{ address, static_cast<uint32_t>(_console.GetMapper()->GetAbsoluteAddress(_sourceInstruction).Address) }))) {
-				Reset();
+				FallBackForFrame(_profile.Mmc3);
 				// With DMC replay enabled, request new evidence before resuming.
 				// Retrying the same unsupported write every frame clears the device.
 				_invalidProgram = _profile.DmcPrgBank.has_value();
@@ -656,6 +658,15 @@ bool NesTurboAudio::RunSoundRoutine()
 
 bool NesTurboAudio::RenderDriverFrame(bool playAudio)
 {
+	const bool mmc3Playback = _profile.Mmc3 && playAudio;
+	const bool repeatUpdate = mmc3Playback && _driverEvents.empty() && _lastPeriodicUpdate &&
+		_regularDriverFrames >= MinRegularDriverFrames && _repeatedDriverFrames < MaxRepeatedDriverFrames;
+	if(repeatUpdate) {
+		// A short gap in the game's calls can straddle several video frames.
+		// Reuse only a steady context without game-fed inputs or an output block.
+		_driverEvents.push_back(*_lastPeriodicUpdate);
+		++_repeatedDriverFrames;
+	}
 	NesCpu* cpu = _audioConsole->GetCpu();
 	uint64_t startCycle = cpu->GetCycleCount();
 	// Several game frames can share an audio frame. Keep each command in order,
@@ -664,6 +675,10 @@ bool NesTurboAudio::RenderDriverFrame(bool playAudio)
 		return event.Periodic && !event.Stop.first;
 	});
 	const DriverEvent* lastUpdate = update == _driverEvents.rend() ? nullptr : &*update;
+	if(mmc3Playback && !lastUpdate) {
+		FallBackForFrame(false);
+		return true;
+	}
 	const DriverEvent* lastOutput = nullptr;
 	if(_profile.OutputBlock) {
 		// Use the output block before the chosen update. It consumes the
@@ -684,6 +699,18 @@ bool NesTurboAudio::RenderDriverFrame(bool playAudio)
 			return false;
 		}
 	}
+	if(mmc3Playback && !repeatUpdate) {
+		_repeatedDriverFrames = 0;
+		if(!_profile.OutputBlock && _profile.Inputs.empty() &&
+			std::all_of(_driverEvents.begin(), _driverEvents.end(), [](const DriverEvent& event) { return event.Periodic; })) {
+			bool sameMapping = _lastPeriodicUpdate && _lastPeriodicUpdate->Banks == lastUpdate->Banks;
+			_regularDriverFrames = sameMapping ? std::min<uint8_t>(MinRegularDriverFrames, _regularDriverFrames + 1) : 1;
+			_lastPeriodicUpdate = *lastUpdate;
+		} else {
+			_regularDriverFrames = 0;
+			_lastPeriodicUpdate.reset();
+		}
+	}
 	_driverEvents.clear();
 	FinishAudioFrame(static_cast<uint32_t>(cpu->GetCycleCount() - startCycle));
 	if(_unsupportedAccess) {
@@ -693,9 +720,22 @@ bool NesTurboAudio::RenderDriverFrame(bool playAudio)
 		_audioConsole->GetSoundMixer()->DiscardBufferedAudio();
 		return true;
 	}
+	if(mmc3Playback) {
+		const bool lostSound = _console.GetSoundMixer()->HasAudibleSamples() && !_audioConsole->GetSoundMixer()->HasAudibleSamples();
+		_silentDriverFrames = lostSound ? _silentDriverFrames + 1 : 0;
+		if(lostSound && (!_audioStarted || _silentDriverFrames >= 2)) {
+			// A partial profile can miss a song request while remaining executable.
+			// Use the live buffer and take a fresh snapshot at the next entry.
+			FallBackForFrame(true);
+			return true;
+		}
+	}
 	if(!_audioStarted) {
-		// A DMC request can cancel the replay before its first buffer is ready.
-		_console.GetEmulator()->GetSoundMixer()->StopAudio(true);
+		// Keep queued audio when switching back from a transient native frame.
+		if(!_resumeAfterFallback) {
+			_console.GetEmulator()->GetSoundMixer()->StopAudio(true);
+		}
+		_resumeAfterFallback = false;
 		_audioStarted = true;
 	}
 	_audioConsole->GetSoundMixer()->PlayBufferedAudio();
@@ -821,8 +861,10 @@ void NesTurboAudio::EndFrame()
 	_audioFrameProgress -= 1.0;
 	if(_profile.ReplaysCommands()) {
 		if(!RenderDriverFrame()) {
-			Reset();
-			_invalidProgram = true;
+			// A combination of requests can exceed the isolated frame budget
+			// even when each routine was verified at its original timing.
+			FallBackForFrame(_profile.Mmc3);
+			_invalidProgram = !_profile.Mmc3;
 		}
 		return;
 	}
@@ -836,21 +878,23 @@ void NesTurboAudio::EndFrame()
 	}
 }
 
-void NesTurboAudio::Reset()
+void NesTurboAudio::Reset(bool clearAudio)
 {
 	if(_audioConsole) {
 		_audioMapper.reset();
 		_audioConsole.reset();
 	}
-	if(_audioStarted) {
+	if(_audioStarted && clearAudio) {
 		_console.GetEmulator()->GetSoundMixer()->StopAudio(true);
-		_audioStarted = false;
 	}
+	_audioStarted = false;
 	_requests.fill(0);
 	_inputs.fill(0);
 	_externalApuWrites.clear();
 	_apuWritesBeforeCall = 0;
 	_driverEvents.clear();
+	_lastPeriodicUpdate.reset();
+	_regularDriverFrames = _repeatedDriverFrames = _silentDriverFrames = 0;
 	_insideDriverCall = false;
 	_sourceBlockStop = {};
 	_capturedRequest = false;
@@ -859,6 +903,8 @@ void NesTurboAudio::Reset()
 	_frameSpeed = 0;
 	_gameMode = 0;
 	_invalidProgram = false;
+	_recoverableFallback = false;
+	_resumeAfterFallback = false;
 	_longAudioFrame = false;
 	_dmc = {};
 }

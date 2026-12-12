@@ -33,13 +33,13 @@ public:
 	static bool IsApuDummyRead(uint16_t address, MemoryOperationType operation);
 	static BaseMapper* GetAudioMapper(NesConsole& console);
 	static NesTurboAudioProfile::PrgBanks GetPrgBanks(BaseMapper& mapper);
-	bool IsActive() const { return _audioConsole != nullptr; }
+	bool IsActive() const { return _profile.Mmc3 ? _audioStarted : _audioConsole != nullptr; }
 	bool TracksSharedRam() const { return _profile.Analyzed() && !_profile.SharedRam.empty(); }
 	void BeginFrame();
 	void ObserveSourceInstruction(uint16_t address, uint8_t opcode);
 	void ObserveSourceWrite(uint16_t address, uint8_t value);
 	void EndFrame();
-	void Reset();
+	void Reset(bool clearAudio = true);
 
 private:
 	friend class NesConsole;
@@ -50,6 +50,8 @@ private:
 	static constexpr uint32_t MaxRoutineCycles = 10000;
 	static constexpr uint8_t DmcQuietFrames = 4;
 	static constexpr uint8_t RepeatedDmcQuietFrames = 32;
+	static constexpr uint8_t MinRegularDriverFrames = 3;
+	static constexpr uint8_t MaxRepeatedDriverFrames = 2;
 	static constexpr uint16_t CallStubAddress = 0x5000;
 	static constexpr uint16_t CallReturnAddress = CallStubAddress + 3;
 	static constexpr uint16_t ModeAddress = 0x0770;
@@ -122,6 +124,8 @@ private:
 	bool _capturedRequest = false;
 	bool _unsupportedAccess = false;
 	bool _sourceRoutineActive = false;
+	bool _recoverableFallback = false;
+	bool _resumeAfterFallback = false;
 	DmcPlayback _dmc;
 	unsigned _sourceCallsInFrame = 0;
 	uint16_t _sourceReturnAddress = 0;
@@ -132,6 +136,10 @@ private:
 	vector<uint32_t> _externalApuWrites;
 	size_t _apuWritesBeforeCall = 0;
 	vector<DriverEvent> _driverEvents;
+	std::optional<DriverEvent> _lastPeriodicUpdate;
+	uint8_t _regularDriverFrames = 0;
+	uint8_t _repeatedDriverFrames = 0;
+	uint8_t _silentDriverFrames = 0;
 	uint16_t _callTarget = 0;
 	uint16_t _sourceInstruction = 0;
 	uint8_t _driverStackPointer = 0;
@@ -145,6 +153,7 @@ private:
 
 	NesTurboAudio(NesConsole& console, const NesTurboAudioProfile& profile);
 	void DeferForDmc();
+	void FallBackForFrame(bool requestEvidence);
 	bool StartAudio(bool forPlayback);
 	void CaptureSoundRequests(uint16_t address);
 	void CaptureDriverCall(uint16_t address);

@@ -424,6 +424,10 @@ void NesConsole::RunFrame()
 	}
 	if(_turboAudio && !_turboAudioAnalysis) {
 		_turboAudio->BeginFrame();
+		if(_turboAudio->_profile.Mmc3 && _turboAudio->_frameSpeed) {
+			// Keep native samples available until the compensated frame is ready.
+			_mixer->DeferOutput();
+		}
 	}
 	if(_turboAudioAnalysis) {
 		_turboAudioAnalysis->BeginFrame();
@@ -454,6 +458,7 @@ void NesConsole::RunFrame()
 	if(_turboAudio) {
 		_turboAudio->EndFrame();
 	}
+	_mixer->FinishDeferredOutput(!UsesNesTurboAudio());
 	if(_turboAudioAuto) {
 		_turboAudioAuto->EndFrame();
 	}

@@ -226,6 +226,19 @@ void NesTurboAudioAnalysis::OnRead(uint16_t address, uint8_t value, MemoryOperat
 			// isolated driver sees at a different DMA or frame-IRQ phase.
 			mask &= memory->DebugRead(_instruction + 4);
 		}
+		if(NesTurboAudio::IsMmc3(_mapper) && _instruction >= 0x8000 && _instruction <= 0xFFF5 &&
+			memory->DebugRead(_instruction) == 0xAD && memory->DebugReadWord(_instruction + 1) == address &&
+			memory->DebugRead(_instruction + 3) == 0x09 && memory->DebugRead(_instruction + 5) == 0x8D &&
+			memory->DebugReadWord(_instruction + 6) == address && memory->DebugRead(_instruction + 8) == 0x20) {
+			const uint16_t next = memory->DebugReadWord(_instruction + 9);
+			const auto load = next >= 0x8000 ? memory->DebugRead(next) : 0;
+			if(load == 0xAD || load == 0xA5 || load == 0xA9) {
+				// LDA $4015 / ORA #imm / STA $4015 / JSR to an LDA:
+				// the write uses only the enable bits and the next load
+				// replaces A and its flags before they can affect a branch.
+				mask = 0x1F & ~memory->DebugRead(_instruction + 4);
+			}
+		}
 		Record(AccessType::ReadApuStatus, address, value, mask);
 	} else if(IsMappedRam(address)) {
 		if(operation != MemoryOperationType::DummyRead) {
@@ -516,7 +529,10 @@ vector<NesTurboAudioAnalysis::Routine> NesTurboAudioAnalysis::FindCommands(const
 			if(call.Cycle < endCycle || call.BeginAccess == call.EndAccess || ineligible.count(call.Entry)) {
 				continue;
 			}
-			if(soundBankOnly && call.Entry.second / profile.PrgBankSize() != profile.EntryOffset / profile.PrgBankSize()) {
+			const bool inSoundBank = call.Entry.second / profile.PrgBankSize() == profile.EntryOffset / profile.PrgBankSize();
+			if(!inSoundBank && (soundBankOnly || (profile.Mmc3 && !call.ApuWrites))) {
+				// Game routines in other MMC3 banks can write to sound RAM as a
+				// side effect. Forward their writes without replaying the caller.
 				continue;
 			}
 			if(!call.ApuWrites) {
@@ -631,6 +647,24 @@ bool NesTurboAudioAnalysis::VerifyMelody(const NesTurboAudioProfile& profile, si
 	{
 		const Frame* Source;
 		vector<NesTurboAudio::DriverEvent> Events;
+		bool StartsWithRequest = false;
+	};
+	struct PulseWrites
+	{
+		std::array<std::array<std::optional<uint8_t>, 3>, 2> Registers = {};
+		std::array<bool, 2> Sweeping = {};
+		void Write(uint16_t address, uint8_t value)
+		{
+			unsigned reg = address - 0x4000;
+			if(reg >= 8 || reg % 4 == 0) {
+				return;
+			}
+			unsigned pulse = reg / 4;
+			Registers[pulse][reg % 4 - 1] = value;
+			if(reg % 4 == 1) {
+				Sweeping[pulse] = (value & 0x80) && (value & 7);
+			}
+		}
 	};
 	vector<PlaybackFrame> passage;
 	RamAddresses inputs, shared;
@@ -652,7 +686,7 @@ bool NesTurboAudioAnalysis::VerifyMelody(const NesTurboAudioProfile& profile, si
 		return result;
 	};
 	const auto checkPassage = [&]() {
-		constexpr size_t minPassageFrames = 24;
+		const size_t minPassageFrames = !passage.empty() && passage.front().StartsWithRequest ? 12 : 24;
 		if(passage.size() < minPassageFrames) {
 			return true;
 		}
@@ -662,21 +696,74 @@ bool NesTurboAudioAnalysis::VerifyMelody(const NesTurboAudioProfile& profile, si
 				return false;
 			}
 			vector<Notes> expected, observed;
+			vector<PulseWrites> expectedWrites, observedWrites;
+			vector<NesTurboAudio::TimedApuAccess> writes;
+			auto start = audio._audioConsole->GetApu()->GetState();
+			PulseWrites nativePulse, replayPulse;
+			nativePulse.Sweeping = replayPulse.Sweeping = { start.Square1.SweepEnabled && start.Square1.SweepShift,
+				start.Square2.SweepEnabled && start.Square2.SweepShift };
+			if(profile.Mmc3) {
+				audio._timedApuAccesses = &writes;
+			}
 			for(size_t i = stride - 1; i < passage.size(); i += stride) {
 				if(IsCancelled()) {
 					return false;
 				}
-				// Between game-driven events, the runtime keeps the last
-				// periodic call in each group of game frames.
-				audio._driverEvents = passage[i].Events;
+				if(profile.Mmc3) {
+					// Requests keep their place relative to the periodic update
+					// within this group, just as they do during live playback.
+					for(size_t frame = i + 1 - stride; frame <= i; ++frame) {
+						for(const auto& event : passage[frame].Events) {
+							if(!audio.QueueDriverEvent(event)) {
+								return false;
+							}
+						}
+					}
+				} else {
+					audio._driverEvents = passage[i].Events;
+				}
+				writes.clear();
+				audio._verificationStart = audio._audioConsole->GetMasterClock();
 				if(!audio.RenderDriverFrame(false)) {
 					return false;
+				}
+				if(profile.Mmc3) {
+					nativePulse.Registers = replayPulse.Registers = {};
+					for(const auto& access : passage[expected.size()].Source->Accesses) {
+						if(access.Type == AccessType::WriteApu) {
+							nativePulse.Write(access.Address, access.Value);
+						}
+					}
+					for(const auto& access : writes) {
+						if(!access.Read) {
+							replayPulse.Write(access.Address, access.Value);
+						}
+					}
+					expectedWrites.push_back(nativePulse);
+					observedWrites.push_back(replayPulse);
 				}
 				expected.push_back(notes(passage[expected.size()].Source->Channels));
 				observed.push_back(notes(NesTurboAudio::GetChannels(*audio._audioConsole)));
 			}
 			for(size_t i = 0; i < expected.size(); i++) {
 				for(size_t channel = 0; channel < expected[i].size(); channel++) {
+					if(profile.Mmc3 && channel < 2 && (expectedWrites[i].Sweeping[channel] || observedWrites[i].Sweeping[channel])) {
+						// Hardware sweep can advance between the timer write and the end
+						// of the frame. Match the programmed sweep and timer instead.
+						const auto matchesWrites = [&](const vector<PulseWrites>& sequence, const PulseWrites& pulse) {
+							const auto matches = [&](size_t f) {
+								return sequence[f].Registers[channel] == pulse.Registers[channel] &&
+									sequence[f].Sweeping[channel] == pulse.Sweeping[channel];
+							};
+							return matches(i) || (i > 0 && matches(i - 1)) || (i + 1 < sequence.size() && matches(i + 1));
+						};
+						if(!matchesWrites(expectedWrites, observedWrites[i]) || !matchesWrites(observedWrites, expectedWrites[i])) {
+							MessageManager::Log("[Turbo audio] Pulse sweep or timer writes differ at " + std::to_string(stride) +
+								"x near recorded frame " + std::to_string(passage[i].Source->Number));
+							return false;
+						}
+						continue;
+					}
 					// APU envelope/length counters and the placement of writes
 					// can move a note boundary by one audio frame.
 					const auto matchesNearby = [&](const vector<Notes>& sequence, uint16_t note) {
@@ -685,7 +772,8 @@ bool NesTurboAudioAnalysis::VerifyMelody(const NesTurboAudioProfile& profile, si
 							(i + 1 < sequence.size() && sequence[i + 1][channel] == note);
 					};
 					if(!matchesNearby(expected, observed[i][channel]) || !matchesNearby(observed, expected[i][channel])) {
-						MessageManager::Log("[Turbo audio] Melody differs at " + std::to_string(stride) +
+						const char* context = passage.front().StartsWithRequest ? "Sound after request differs at " : "Melody differs at ";
+						MessageManager::Log("[Turbo audio] " + string(context) + std::to_string(stride) +
 							"x on channel " + std::to_string(channel + 1) + " near recorded frame " +
 							std::to_string(passage[i].Source->Number) + " (expected " +
 							std::to_string(expected[i][channel]) + ", replayed " + std::to_string(observed[i][channel]) + ")");
@@ -703,26 +791,51 @@ bool NesTurboAudioAnalysis::VerifyMelody(const NesTurboAudioProfile& profile, si
 		}
 		const Frame& frame = _frames[f];
 		const auto calls = SelectCalls(frame, profile);
-		const bool expectedCalls = calls.size() == (profile.OutputBlock ? 2u : 1u) &&
+		bool expectedCalls = calls.size() == (profile.OutputBlock ? 2u : 1u) &&
 			calls.back()->Entry == update && !calls.back()->Stop.first &&
 			(!profile.OutputBlock || calls.front()->Stop == profile.OutputBlock->End);
+		if(profile.Mmc3 && !profile.OutputBlock) {
+			expectedCalls = std::count_if(calls.begin(), calls.end(), [&](const Call* call) {
+				return call->Entry == update;
+			}) == 1;
+		}
 		bool steady = expectedCalls && std::all_of(calls.begin(), calls.end(), [](const Call* call) { return call->Safe; });
 		PlaybackFrame playback{ &frame, {} };
 		if(steady) {
 			Ram gameRam = frame.StartRam;
 			size_t entry = 0, coveredEnd = 0;
 			for(size_t i = 0; i < frame.Accesses.size(); i++) {
-				if(entry < calls.size() && calls[entry]->BeginAccess == i) {
-					playback.Events.push_back(MakeDriverEvent(*calls[entry], profile, gameRam));
+				while(entry < calls.size() && calls[entry]->BeginAccess == i) {
+					auto event = MakeDriverEvent(*calls[entry], profile, gameRam);
+					playback.StartsWithRequest |= !event.Periodic;
+					playback.Events.push_back(std::move(event));
 					coveredEnd = calls[entry++]->EndAccess;
 				}
 				const Access& access = frame.Accesses[i];
 				if(access.Type == AccessType::WriteRam) {
 					size_t address = NesTurboAudioRam::InputIndex(access.Address);
-					steady &= i < coveredEnd || (!shared[address] && (!inputs[address] || access.Previous == access.Value));
+					if(i >= coveredEnd && (shared[address] || (inputs[address] && access.Previous != access.Value))) {
+						if(profile.Mmc3) {
+							playback.StartsWithRequest = true;
+							if(shared[address]) {
+								playback.Events.push_back({ access.Address, access.Value });
+							}
+						} else {
+							steady = false;
+						}
+					}
 					gameRam[address] = access.Value;
 				} else if(access.Type == AccessType::WriteApu) {
-					steady &= i < coveredEnd && (access.Address != 0x4015 || !(access.Value & 0x10));
+					if(access.Address == 0x4015 && (access.Value & 0x10)) {
+						steady = false;
+					} else if(i >= coveredEnd) {
+						steady = profile.Mmc3 && std::binary_search(profile.DirectWrites.begin(), profile.DirectWrites.end(),
+							Routine{ access.Address, access.PrgOffset });
+						if(steady) {
+							playback.StartsWithRequest = true;
+							playback.Events.push_back({ access.Address, access.Value });
+						}
+					}
 				} else if(access.Type == AccessType::Unsupported || access.Type == AccessType::DmcActive ||
 					access.Type == AccessType::DmcRead) {
 					steady = false;
@@ -731,15 +844,18 @@ bool NesTurboAudioAnalysis::VerifyMelody(const NesTurboAudioProfile& profile, si
 					break;
 				}
 			}
+			steady &= entry == calls.size();
 		}
-		if(!steady || playback.Events.size() != calls.size() || frame.NewSegment ||
+		// A requested effect can replace one BGM channel for many updates.
+		// Keep its entire following passage aligned to the triggering write.
+		if(!steady || frame.NewSegment || playback.StartsWithRequest ||
 			(!passage.empty() && frame.Number != passage.back().Source->Number + 1)) {
 			if(!checkPassage()) {
 				return false;
 			}
 			passage.clear();
 		}
-		if(steady && playback.Events.size() == calls.size() && (!passage.empty() || !frame.Audio.empty())) {
+		if(steady && (!passage.empty() || !frame.Audio.empty())) {
 			passage.push_back(std::move(playback));
 		}
 	}
@@ -780,12 +896,6 @@ bool NesTurboAudioAnalysis::Verify(NesTurboAudioProfile& profile, size_t previou
 		const Frame& frame = _frames[frameIndex];
 		bool previous = frameIndex < previousFrames;
 		auto calls = SelectCalls(frame, profile);
-		if(profile.Mmc3 && std::count_if(calls.begin(), calls.end(), [&](const Call* call) {
-			return !call->Stop.first && call->Entry == Routine{ profile.Entry, profile.EntryOffset };
-		}) > 1) {
-			MessageManager::Log("[Turbo audio] More than one MMC3 audio update at game frame " + std::to_string(frame.Number));
-			return false;
-		}
 		if(std::any_of(calls.begin(), calls.end(), [](const Call* call) { return !call->Safe; }) ||
 			std::any_of(frame.Accesses.begin(), frame.Accesses.end(), [&](const Access& access) {
 				const bool dmc = access.Type == AccessType::DmcActive || access.Type == AccessType::DmcRead ||
@@ -877,13 +987,14 @@ bool NesTurboAudioAnalysis::Verify(NesTurboAudioProfile& profile, size_t previou
 				// The runtime replays reads made by the selected audio routines.
 				// Compare the status they see without injecting reads from game code.
 				expected.push_back({ access.Cycle, access.Address, access.Value, true,
-					static_cast<uint8_t>(profile.DmcPrgBank && access.Previous ? access.Previous : 0xDF) });
+					static_cast<uint8_t>(((profile.DmcPrgBank || profile.Mmc3) && access.Previous) ? access.Previous : 0xDF) });
 			} else if(access.Type == AccessType::MapperWrite && i < coveredEnd) {
 				expected.push_back({ access.Cycle, access.Address, access.Value });
 			} else if(access.Type == AccessType::DmcRead) {
 				dmcExpected.push_back({ access.PrgOffset, access.Value });
 			} else if(access.Type == AccessType::WriteApu) {
-				expected.push_back({ access.Cycle, access.Address, access.Value });
+				auto mask = static_cast<uint8_t>(profile.Mmc3 && access.Address == 0x4015 ? 0x1F : 0xFF);
+				expected.push_back({ access.Cycle, access.Address, access.Value, false, mask });
 				if(i >= coveredEnd) {
 					if(access.PrgOffset == UINT32_MAX) {
 						return error("APU write from unmapped program code");
