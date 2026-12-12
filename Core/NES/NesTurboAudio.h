@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <bitset>
 #include "NES/Mappers/Nintendo/MMC1.h"
 #include "NES/Mappers/Nintendo/MMC3.h"
 #include "NES/NesMemoryManager.h"
@@ -34,7 +35,7 @@ public:
 	static BaseMapper* GetAudioMapper(NesConsole& console);
 	static NesTurboAudioProfile::PrgBanks GetPrgBanks(BaseMapper& mapper);
 	bool IsActive() const { return _profile.Mmc3 ? _audioStarted : _audioConsole != nullptr; }
-	bool TracksSharedRam() const { return _profile.Analyzed() && !_profile.SharedRam.empty(); }
+	bool TracksSharedRam() const { return _profile.Analyzed() && (!_profile.SharedRam.empty() || (_profile.Mmc3 && _audioConsole)); }
 	void BeginFrame();
 	void ObserveSourceInstruction(uint16_t address, uint8_t opcode);
 	void ObserveSourceWrite(uint16_t address, uint8_t value);
@@ -52,6 +53,7 @@ private:
 	static constexpr uint8_t RepeatedDmcQuietFrames = 32;
 	static constexpr uint8_t MinRegularDriverFrames = 3;
 	static constexpr uint8_t MaxRepeatedDriverFrames = 2;
+	static constexpr uint8_t SilenceTimeoutFrames = 30;
 	static constexpr uint16_t CallStubAddress = 0x5000;
 	static constexpr uint16_t CallReturnAddress = CallStubAddress + 3;
 	static constexpr uint16_t ModeAddress = 0x0770;
@@ -140,6 +142,8 @@ private:
 	uint8_t _regularDriverFrames = 0;
 	uint8_t _repeatedDriverFrames = 0;
 	uint8_t _silentDriverFrames = 0;
+	std::bitset<NesTurboAudioRam::CartRamSize> _polledCartRam;
+	std::bitset<NesTurboAudioRam::CartRamSize> _writtenCartRam;
 	uint16_t _callTarget = 0;
 	uint16_t _sourceInstruction = 0;
 	uint8_t _driverStackPointer = 0;

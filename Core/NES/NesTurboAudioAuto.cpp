@@ -449,7 +449,9 @@ bool NesTurboAudioAuto::CollectWorker(bool preservePlayback)
 	if(audio && !audio->_invalidProgram && SamePlayback(audio->_profile, result.Profile)) {
 		audio->_profile = std::move(result.Profile);
 		_deferredProfile.reset();
-	} else if(preservePlayback && audio && audio->IsActive()) {
+	} else if(audio && audio->IsActive() && (preservePlayback || audio->_profile.Mmc3)) {
+		// Replacing a running MMC3 driver reloads music from the faster game
+		// clock. Keep the verified update for the next inactive frame instead.
 		_deferredProfile = std::move(result.Profile);
 	} else {
 		InstallProfile(result.Profile);

@@ -547,7 +547,12 @@ void NesTurboAudio::ObserveSourceWrite(uint16_t address, uint8_t value)
 			return;
 		}
 		address = NormalizeRamAddress(address);
-		if(std::binary_search(_profile.SharedRam.begin(), _profile.SharedRam.end(), address)) {
+		// An intro-only recording can lack later requests (e.g. FFIII's name
+		// entry sound). Forward an external write if the running driver polled
+		// that byte before writing it. Leave per-call inputs to CaptureDriverCall.
+		bool polled = _profile.Mmc3 && address >= 0x6000 && _polledCartRam[address - 0x6000] &&
+			!std::binary_search(_profile.Inputs.begin(), _profile.Inputs.end(), address);
+		if(polled || std::binary_search(_profile.SharedRam.begin(), _profile.SharedRam.end(), address)) {
 			QueueDriverEvent({ address, value });
 		}
 		return;
@@ -723,7 +728,9 @@ bool NesTurboAudio::RenderDriverFrame(bool playAudio)
 	if(mmc3Playback) {
 		const bool lostSound = _console.GetSoundMixer()->HasAudibleSamples() && !_audioConsole->GetSoundMixer()->HasAudibleSamples();
 		_silentDriverFrames = lostSound ? _silentDriverFrames + 1 : 0;
-		if(lostSound && (!_audioStarted || _silentDriverFrames >= 2)) {
+		// At different tempos a musical rest need not line up with the game's
+		// audio. Keep the isolated CPU and its song position through short rests.
+		if(_silentDriverFrames >= SilenceTimeoutFrames) {
 			// A partial profile can miss a song request while remaining executable.
 			// Use the live buffer and take a fresh snapshot at the next entry.
 			FallBackForFrame(true);
@@ -785,6 +792,9 @@ bool NesTurboAudio::ExecuteDriverCall(uint16_t entry, const NesCpuState& sourceC
 	NesCpu* cpu = _audioConsole->GetCpu();
 	NesCpuState& state = cpu->GetState();
 	_callTarget = entry;
+	if(_profile.Mmc3) {
+		_writtenCartRam.reset();
+	}
 	state.PC = stop.first ? entry : CallStubAddress;
 	state.SP = 0xFF;
 	if(!_profile.Smb) {
@@ -895,6 +905,8 @@ void NesTurboAudio::Reset(bool clearAudio)
 	_driverEvents.clear();
 	_lastPeriodicUpdate.reset();
 	_regularDriverFrames = _repeatedDriverFrames = _silentDriverFrames = 0;
+	_polledCartRam.reset();
+	_writtenCartRam.reset();
 	_insideDriverCall = false;
 	_sourceBlockStop = {};
 	_capturedRequest = false;
@@ -952,6 +964,10 @@ void NesTurboAudio::OnRead(uint16_t address, uint8_t value, MemoryOperationType 
 		return;
 	}
 	if(_audioMapper && address >= 0x6000) {
+		if(_profile.Mmc3 && address < 0x8000 && operation == MemoryOperationType::Read &&
+			!_writtenCartRam[address - 0x6000]) {
+			_polledCartRam.set(address - 0x6000);
+		}
 		_unsupportedAccess |= address < 0x8000 ? !CanAccessAudioRam(_audioMapper.get(), address, false) :
 			_audioMapper->GetAbsoluteAddress(address).Address < 0;
 		return;
@@ -969,6 +985,9 @@ void NesTurboAudio::OnWrite(uint16_t address, uint8_t value)
 	}
 	if(_audioMapper && address >= 0x6000) {
 		if(_profile.Mmc3) {
+			if(address < 0x8000) {
+				_writtenCartRam.set(address - 0x6000);
+			}
 			_unsupportedAccess |= address >= 0x8000 && !MMC3::IsAudioRegister(address);
 			if(_timedApuAccesses && address >= 0x8000 && MMC3::IsAudioRegister(address)) {
 				_timedApuAccesses->push_back({ static_cast<uint16_t>(_audioConsole->GetMasterClock() - _verificationStart), address, value });
