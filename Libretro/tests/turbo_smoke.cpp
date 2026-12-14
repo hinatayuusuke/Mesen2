@@ -12,6 +12,11 @@
 #include <vector>
 
 static std::string folder, speed = "250", button = "X";
+static const char* aspect = nullptr;
+static const char* crop = "None";
+static bool aspectRegistered, aspectVisible;
+static retro_game_geometry geometry;
+static unsigned geometryUpdates, videoWidth, videoHeight;
 static bool enabled = true, dirty = false, masks = false;
 static unsigned pad, polls, videos, samples;
 static int toggle = -1;
@@ -30,7 +35,29 @@ static bool environment(unsigned cmd, void* data)
 		case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
 			*static_cast<unsigned*>(data) = 2;
 			return true;
-		case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2:
+		case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2: {
+			auto options = static_cast<retro_core_options_v2*>(data);
+			for(auto d = options->definitions; d->key; ++d) {
+				if(!std::strcmp(d->key, "mesen_aspect_ratio")) {
+					assert(!std::strcmp(d->category_key, "video"));
+					assert(!std::strcmp(d->default_value, "auto"));
+					assert(!std::strcmp(d->values[0].value, "auto"));
+					assert(!std::strcmp(d->values[1].value, "pixel_perfect"));
+					assert(!d->values[2].value);
+					aspectRegistered = true;
+				}
+			}
+			return true;
+		}
+		case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY: {
+			auto option = static_cast<retro_core_option_display*>(data);
+			if(!std::strcmp(option->key, "mesen_aspect_ratio")) aspectVisible = option->visible;
+			return true;
+		}
+		case RETRO_ENVIRONMENT_SET_GEOMETRY:
+			geometry = *static_cast<retro_game_geometry*>(data);
+			++geometryUpdates;
+			return true;
 		case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: return true;
 		case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
 			toggle = -1;
@@ -52,6 +79,8 @@ static bool environment(unsigned cmd, void* data)
 			else if(key == "mesen2_turbo_button") v->value = button.c_str();
 			else if(key == "mesen2_turbo_multiplier") v->value = speed.c_str();
 			else if(key == "mesen_audio_sample_rate") v->value = "48000";
+			else if(key == "mesen_aspect_ratio" && aspect) v->value = aspect;
+			else if(key == "mesen_overscan_up" || key == "mesen_overscan_down") v->value = crop;
 			else return false;
 			return true;
 		}
@@ -69,6 +98,8 @@ static int16_t input(unsigned port, unsigned dev, unsigned, unsigned id)
 static void video(const void* data, unsigned w, unsigned h, size_t pitch)
 {
 	assert(data && w && h && pitch >= w * 4);
+	videoWidth = w;
+	videoHeight = h;
 	videos++;
 }
 static size_t audio(const int16_t*, size_t n)
@@ -105,6 +136,9 @@ int main(int argc, char**)
 	assert(retro_load_game(&game));
 	retro_system_av_info av{};
 	retro_get_system_av_info(&av);
+	assert(aspectRegistered && aspectVisible);
+	assert(av.geometry.base_width == 256 && av.geometry.base_height == 240);
+	assert(av.geometry.aspect_ratio == 1.306f);
 	auto ram = static_cast<uint8_t*>(retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM));
 	assert(ram && toggle == RETRO_DEVICE_ID_JOYPAD_X);
 	for(int i = 0; i < 12; i++) retro_run();
@@ -120,6 +154,21 @@ int main(int argc, char**)
 	check(0, 20);
 	check(1u << toggle, 50);
 	check(0, 50);
+	auto checkAspect = [&](const char* mode, const char* edges, unsigned height, float ratio) {
+		aspect = mode;
+		crop = edges;
+		geometryUpdates = 0;
+		dirty = true;
+		check(0, 50);
+		assert(geometryUpdates == 1 && videoWidth == 256 && videoHeight == height);
+		assert(geometry.base_width == videoWidth && geometry.base_height == videoHeight);
+		assert(std::abs(geometry.aspect_ratio - ratio) < 1e-6f);
+	};
+	checkAspect("pixel_perfect", "None", 240, 256.0f / 240);
+	checkAspect("auto", "None", 240, 1.306f);
+	checkAspect("pixel_perfect", "8px", 224, 256.0f / 224);
+	checkAspect("pixel_perfect", "None", 240, 256.0f / 240);
+	checkAspect("auto", "None", 240, 1.306f);
 	for(auto value : {"100", "150", "200", "250", "300", "400"}) {
 		speed = value;
 		dirty = true;
@@ -145,6 +194,13 @@ int main(int argc, char**)
 	check(1u << RETRO_DEVICE_ID_JOYPAD_R3, 20);
 	retro_reset();
 	retro_unload_game();
+	aspect = "pixel_perfect";
+	crop = "8px";
+	assert(retro_load_game(&game));
+	retro_get_system_av_info(&av);
+	assert(av.geometry.base_width == 256 && av.geometry.base_height == 224);
+	assert(std::abs(av.geometry.aspect_ratio - 256.0f / 224) < 1e-6f);
+	retro_unload_game();
 	retro_deinit();
-	std::puts("PASS: speed, toggle, remapping, audio, video, input, state, reset and shutdown");
+	std::puts("PASS: speed, toggle, remapping, audio, video, aspect ratio, input, state, reset and shutdown");
 }

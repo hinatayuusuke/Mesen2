@@ -52,6 +52,7 @@
 #include "../Utilities/FolderUtilities.h"
 #include "../Utilities/HexUtilities.h"
 #include "../Utilities/VirtualFile.h"
+#include "../Utilities/NTSC/nes_ntsc.h"
 #include "VfsFile.h"
 #include "../Utilities/UTF8Util.h"
 
@@ -275,7 +276,6 @@ static int _ppuNmiBefore = 0;
 static int _ppuNmiAfter = 0;
 static uint8_t _overscanLeft = 0, _overscanRight = 0, _overscanTop = 0, _overscanBottom = 0;
 // store other high-level choices locally until mapped to EmuSettings
-static std::string _selectedAspectRatio;
 static std::string _selectedRegion;
 static std::string _selectedRamState;
 // new local stub for screen rotation
@@ -313,8 +313,7 @@ static void logSgbDebugf(const char* fmt, ...)
 static bool _geometryDirty = false;
 static VideoConfig _lastVideoConfig = {};
 static OverscanDimensions _lastOverscan = {};
-static uint32_t _lastReportedWidth = 256;
-static uint32_t _lastReportedHeight = 240;
+static bool _nesPixelPerfect = false;
 
 // Small audio device implementation that forwards audio from the core's
 // SoundMixer to libretro's audio callback (_audioSampleBatch).
@@ -390,7 +389,7 @@ static constexpr const char* MesenOverscanLeft = "mesen_overscan_left";
 static constexpr const char* MesenOverscanRight = "mesen_overscan_right";
 static constexpr const char* MesenOverscanTop = "mesen_overscan_up";
 static constexpr const char* MesenOverscanBottom = "mesen_overscan_down";
-//static constexpr const char* MesenAspectRatio = "mesen_aspect_ratio";
+static constexpr const char* MesenAspectRatio = "mesen_aspect_ratio";
 static constexpr const char* MesenRegion = "mesen_region";
 static constexpr const char* MesenRamState = "mesen_ramstate";
 static constexpr const char* MesenSortSavesBySystem = "mesen_sort_saves_by_system";
@@ -527,7 +526,7 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 				matches(MesenRegion) || matches(MesenRamState) || matches(MesenOverclock) || matches(MesenOverclockType) ||
 				matches(MesenFdsAutoSelectDisk) || matches(MesenFdsFastForwardLoad) || matches(MesenAllowInvalidInput) ||
 				matches(MesenRandomizeMapperPowerOnState) || matches(MesenRandomizeCpuPpuAlignment) || matches(MesenPalette) ||
-				matches(MesenNtscFilter) || matches(MesenOverscanLeft) || matches(MesenOverscanRight) ||
+				matches(MesenNtscFilter) || matches(MesenAspectRatio) || matches(MesenOverscanLeft) || matches(MesenOverscanRight) ||
 				matches(MesenOverscanTop) || matches(MesenOverscanBottom) || matches(MesenEnablePalBorders) || matches(MesenFakeStereo) ||
 				matches(MesenMuteTriangleUltrasonic) || matches(MesenReduceDmcPopping) || matches(MesenSwapDutyCycle) ||
 				matches(MesenDisableNoiseModeFlag) || matches(MesenAudioSampleRate) || matches(MesenControllerTurboSpeed) ||
@@ -598,7 +597,7 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 			MesenRegion, MesenRamState, MesenSortSavesBySystem, MesenOverclock, MesenOverclockType,
 			MesenFdsAutoSelectDisk, MesenFdsFastForwardLoad,
 			MesenAllowInvalidInput, MesenRandomizeMapperPowerOnState, MesenRandomizeCpuPpuAlignment,
-			MesenPalette, MesenNtscFilter, MesenOverscanLeft, MesenOverscanRight,
+			MesenPalette, MesenNtscFilter, MesenAspectRatio, MesenOverscanLeft, MesenOverscanRight,
 			MesenOverscanTop, MesenOverscanBottom, MesenEnablePalBorders,
 			MesenFakeStereo, MesenMuteTriangleUltrasonic, MesenReduceDmcPopping,
 			MesenSwapDutyCycle, MesenDisableNoiseModeFlag, MesenAudioSampleRate,
@@ -823,10 +822,11 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 			{ MesenOverscanBottom, "Video - Overscan Bottom", "Overscan Bottom", "Crop pixels from the bottom edge", NULL, "video",
 				{{ "None", "None" }, { "4px", "4px" }, { "8px", "8px" }, { "12px", "12px" }, { "16px", "16px" }, { NULL, NULL }},
 				"None" },
-/*			{ MesenAspectRatio, "Video - Aspect Ratio", "Aspect Ratio", "Display aspect ratio", NULL, "video",
-				{{ "Auto", "Auto" }, { "No Stretching", "No Stretching" }, { "NTSC", "NTSC" }, { "PAL", "PAL" }, { "4:3", "4:3" }, { "4:3 (Preserved)", "4:3 (Preserved)" }, { "16:9", "16:9" }, { "16:9 (Preserved)", "16:9 (Preserved)" }, { NULL, NULL }},
-				"Auto" },
-			{ MesenScreenRotation, "Video - Screen Rotation", "Screen Rotation", "Rotate screen display", NULL, "video",
+			{ MesenAspectRatio, "Video - Aspect Ratio", "Aspect Ratio",
+				"Auto keeps the original NES/FDS display ratio. Pixel Perfect uses square source pixels after overscan cropping. Set RetroArch's aspect ratio to Core Provided.", NULL, "video",
+				{{ "auto", "Auto" }, { "pixel_perfect", "Pixel Perfect" }, { NULL, NULL }},
+				"auto" },
+/*			{ MesenScreenRotation, "Video - Screen Rotation", "Screen Rotation", "Rotate screen display", NULL, "video",
 				{{ "None", "None" }, { "90 degrees", "90 degrees" }, { "180 degrees", "180 degrees" }, { "270 degrees", "270 degrees" }, { NULL, NULL }},
 				"None" },
 			*/
@@ -1345,7 +1345,7 @@ void libretro_probe_inputs(const char* tag)
 
 	void update_settings()
 	{
-		_videoFilter.reset();
+		const bool wasRaw = _videoFilterRaw;
 		struct retro_variable var = { };
 		_turbo.Enabled = !readVariable(TurboEnabled, var) || std::strcmp(var.value, "disabled") != 0;
 		_turbo.Multiplier = 200;
@@ -1716,10 +1716,11 @@ void libretro_probe_inputs(const char* tag)
 			readOverscanValue(MesenOverscanTop),
 			readOverscanValue(MesenOverscanBottom)
 		};
+		// Options are read before LoadRom, when the console type is not yet known.
+		nesCfg.NtscOverscan = overscanDimensions;
+		nesCfg.PalOverscan = overscanDimensions;
 		switch(_emu->GetConsoleType()) {
 			case ConsoleType::Nes:
-				nesCfg.NtscOverscan = overscanDimensions;
-				nesCfg.PalOverscan = overscanDimensions;
 				break;
 			case ConsoleType::Snes:
 				snesCfg.Overscan = overscanDimensions;
@@ -1738,13 +1739,13 @@ void libretro_probe_inputs(const char* tag)
 				break;
 		}
 
-/*
-		// Aspect Ratio
-		if(readVariable(MesenAspectRatio, var)) {
-			_selectedAspectRatio = std::string(var.value ? var.value : "");
+		const bool pixelPerfect = readVariable(MesenAspectRatio, var) && std::strcmp(var.value, "pixel_perfect") == 0;
+		if(GetCurrentConsoleType() == ConsoleType::Nes && (_nesPixelPerfect != pixelPerfect || wasRaw != _videoFilterRaw)) {
+			_geometryDirty = true;
 		}
+		_nesPixelPerfect = pixelPerfect;
 
-		
+/*
 		// Screen Rotation
 		if(readVariable(MesenScreenRotation, var)) {
 			string value = string(var.value);
@@ -1940,6 +1941,7 @@ void libretro_probe_inputs(const char* tag)
 		}
 
 		// ===== APPLY ALL SETTINGS =====
+		_videoFilter.reset();
 		
 		_emu->GetSettings()->SetNesConfig(nesCfg);
 		_emu->GetSettings()->SetSnesConfig(snesCfg);
@@ -2014,6 +2016,14 @@ void libretro_probe_inputs(const char* tag)
 				if(_keyManager) consoleIf->GetControlManager()->UpdateInputState();
 				consoleIf->RunFrame();
 				_emu->OnBeforeSendFrame();
+			}
+
+			if(_geometryDirty) {
+				// Notify before presenting the frame, including aspect-only changes.
+				retro_system_av_info avInfo = {};
+				retro_get_system_av_info(&avInfo);
+				env_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &avInfo.geometry);
+				_geometryDirty = false;
 			}
 
 			// Get the PPU frame (core provides a 16-bit PPU buffer containing
@@ -2095,26 +2105,6 @@ void libretro_probe_inputs(const char* tag)
 				}
 			}
 		}
-
-		if(updated) {
-			// Only update geometry if something changed or if flag is set
-			if(_geometryDirty) {
-				retro_system_av_info avInfo = {};
-				retro_get_system_av_info(&avInfo);
-				uint32_t newWidth = avInfo.geometry.base_width;
-				uint32_t newHeight = avInfo.geometry.base_height;
-				
-				// Only call SET_GEOMETRY if dimensions actually changed
-				if(newWidth != _lastReportedWidth || newHeight != _lastReportedHeight) {
-					_lastReportedWidth = newWidth;
-					_lastReportedHeight = newHeight;
-					env_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &avInfo);
-				}
-				_geometryDirty = false;
-			}
-		}
-
-		// Audio upload handled by emulator/sound subsystem; no-op here for now.
 	}
 
 	RETRO_API size_t retro_serialize_size()
@@ -2920,16 +2910,9 @@ void libretro_probe_inputs(const char* tag)
 				_emu->GetSoundMixer()->RegisterAudioDevice(_audioDevice.get());
 			}
 
-			// Update geometry if HD packs are loaded (they may change the resolution)
-			// HD packs are NES-specific, so only check for NES consoles
-			if(_console && _console->GetConsoleType() == ConsoleType::Nes) {
-				auto nesConsole = std::dynamic_pointer_cast<NesConsole>(_console);
-				if(nesConsole && nesConsole->GetHdData()) {
-					retro_system_av_info avInfo = {};
-					retro_get_system_av_info(&avInfo);
-					env_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &avInfo);
-				}
-			}
+			// The frontend requests initial geometry after loading the game.
+			_geometryDirty = false;
+			_lastOverscan = _emu->GetSettings()->GetOverscan();
 
 			// Forward any saved input callbacks into the key manager now that console/key manager are initialized.
 			if(_keyManager) {
@@ -3283,46 +3266,52 @@ void libretro_probe_inputs(const char* tag)
 	{
 		memset(info, 0, sizeof(*info));
 		
-		uint32_t width = 256;
-		uint32_t height = 240;
-		
-		// Get actual filtered frame size if available
-		if(_emu && _emu->GetVideoDecoder()) {
-			FrameInfo frameSize = _emu->GetVideoDecoder()->GetFrameInfo();
-			width = frameSize.Width;
-			height = frameSize.Height;
-		}
-		
-		// Check if HD packs are loaded and apply additional scaling
-		// HD packs are NES-specific
-		uint32_t hscale = 1;
-		uint32_t vscale = 1;
-		
+		auto& geometry = info->geometry;
+		geometry.base_width = 256;
+		geometry.base_height = 240;
+		geometry.max_width = 512;
+		geometry.max_height = 480;
+		float nesAspect = 1.306f;
 		if(_console && _console->GetConsoleType() == ConsoleType::Nes) {
-			auto nesConsole = std::dynamic_pointer_cast<NesConsole>(_console);
-			if(nesConsole) {
-				auto hdData = nesConsole->GetHdData().lock();
-				if(hdData) {
-					hscale = hdData->Scale;
-					vscale = hdData->Scale;
-				}
+			// The asynchronous decoder may still describe the previous game.
+			// Use the cropped PPU dimensions even before the first retro_run.
+			const auto frame = _console->GetPpuFrame();
+			auto crop = _emu->GetSettings()->GetOverscan();
+			auto hd = std::static_pointer_cast<NesConsole>(_console)->GetHdData().lock();
+			if(hd && !_videoFilterRaw && hd->HasOverscanConfig) crop = hd->Overscan;
+			if(crop.Left + crop.Right < frame.Width && crop.Top + crop.Bottom < frame.Height) {
+				geometry.base_width = frame.Width - crop.Left - crop.Right;
+				geometry.base_height = frame.Height - crop.Top - crop.Bottom;
 			}
+			if(_nesPixelPerfect) {
+				nesAspect = static_cast<float>(geometry.base_width) / geometry.base_height;
+			}
+
+			// Filters change the buffer dimensions, not the source pixel shape.
+			// Reserve space for switching the composite filter on at runtime.
+			geometry.max_width = NES_NTSC_OUT_WIDTH(frame.Width);
+			if(hd) {
+				geometry.max_width = std::max(geometry.max_width, frame.Width * hd->Scale);
+				geometry.max_height = std::max(geometry.max_height, frame.Height * hd->Scale);
+			}
+			if(!_videoFilterRaw && (hd || _emu->GetSettings()->GetVideoConfig().VideoFilter != VideoFilterType::None)) {
+				if(!_videoFilter) _videoFilter.reset(_emu->GetVideoFilter());
+				_videoFilter->SetBaseFrameInfo({ frame.Width, frame.Height });
+				auto size = _videoFilter->GetFrameInfo(reinterpret_cast<uint16_t*>(frame.FrameBuffer), true);
+				geometry.base_width = size.Width;
+				geometry.base_height = size.Height;
+			}
+		} else if(_emu && _emu->GetVideoDecoder()) {
+			auto size = _emu->GetVideoDecoder()->GetFrameInfo();
+			geometry.base_width = size.Width;
+			geometry.base_height = size.Height;
 		}
-		
-		// Apply HD scale to final dimensions
-		width *= hscale;
-		height *= vscale;
-		
-		info->geometry.base_width = width;
-		info->geometry.base_height = height;
-		// TODO/FIXME: set these to something bigger when HD packs are implemented
-		info->geometry.max_width = 512;//256 * 8 * 4; // generous max (8x scale + 4x HD)
-		info->geometry.max_height = 480;//240 * 8 * 4;
+
 		float system_ar = 0.0f;
 		if(_console) {
 			ConsoleType type = _console->GetConsoleType();
 			switch(type) {
-				case ConsoleType::Nes: system_ar = 1.306; break;
+				case ConsoleType::Nes: system_ar = nesAspect; break;
 				case ConsoleType::Snes: system_ar = 64.0f / 49.0f; break;
 				case ConsoleType::Gameboy: system_ar = 10.0f / 9.0f; break;
 				case ConsoleType::Gba: system_ar = 3.0f / 2.0f; break;
@@ -3332,7 +3321,7 @@ void libretro_probe_inputs(const char* tag)
 				default: system_ar = 4.0f / 3.0f; break;
 			}
 		}
-		info->geometry.aspect_ratio = system_ar;
+		geometry.aspect_ratio = system_ar;
 		
 		// Get FPS from console, or use default
 		double fps = 60.0988; // NES NTSC default
