@@ -27,14 +27,22 @@ class VRC2_4 : public BaseMapper
 public:
 	struct AudioState
 	{
-		uint8_t Prg0, Prg1;
+		uint8_t Prg0, Prg1, PrgMode;
 	};
 
 	bool CanReplayAudio() const
 	{
-		// The RAM-less latch and VRC4 mode/IRQ registers need different snapshots.
-		return _variant == VRCVariant::VRC2c && !_useHeuristics &&
-			((_saveRamSize == 0x2000 && !_workRamSize) || (_workRamSize == 0x2000 && !_saveRamSize));
+		// Replay requires unambiguous address wiring. The RAM-less VRC2
+		// latch and the special 27/183 boards are not part of this model.
+		if(_useHeuristics || (_variant != VRCVariant::VRC2c && !IsVrc4())) return false;
+		if(!_saveRamSize && !_workRamSize) return IsVrc4();
+		return (_saveRamSize == 0x2000 && !_workRamSize) || (_workRamSize == 0x2000 && !_saveRamSize);
+	}
+
+	bool IsVrc4() const
+	{
+		return _variant >= VRCVariant::VRC4a && _variant <= VRCVariant::VRC4f &&
+			(_romInfo.SubMapperID == 1 || _romInfo.SubMapperID == 2);
 	}
 
 	unique_ptr<VRC2_4> CreateAudioMapper(NesConsole* console) const
@@ -43,25 +51,30 @@ public:
 		mapper->InitializeAudioCpuMemory(console, *this);
 		mapper->_variant = _variant;
 		mapper->RemoveRegisterRange(0, 0xFFFF, MemoryOperation::Read);
-		mapper->SetCpuMemoryMapping(0x6000, 0x7FFF, 0,
-			_saveRamSize ? PrgMemoryType::SaveRam : PrgMemoryType::WorkRam);
+		if(_saveRamSize || _workRamSize) {
+			mapper->SetCpuMemoryMapping(0x6000, 0x7FFF, 0,
+				_saveRamSize ? PrgMemoryType::SaveRam : PrgMemoryType::WorkRam);
+		}
 		return mapper;
 	}
 
-	AudioState GetAudioState() const { return { _prgReg0, _prgReg1 }; }
+	AudioState GetAudioState() const { return { _prgReg0, _prgReg1, _prgMode }; }
 
 	void SetAudioState(const AudioState& state)
 	{
 		_prgReg0 = state.Prg0;
 		_prgReg1 = state.Prg1;
+		_prgMode = IsVrc4() ? state.PrgMode : 0;
 		UpdatePrgMapping();
 	}
 
-	uint8_t* GetAudioWorkRam() const { return _saveRamSize ? _saveRam : _workRam; }
+	uint8_t* GetAudioWorkRam() const { return _saveRamSize ? _saveRam : _workRamSize ? _workRam : nullptr; }
 
-	static bool IsAudioRegister(uint16_t address)
+	bool IsAudioRegister(uint16_t address) const
 	{
-		return (address & 0xF000) == 0x8000 || (address & 0xF000) == 0xA000;
+		// VRC4a-f wire the low two register-select bits differently.
+		return (address & 0xF000) == 0x8000 || (address & 0xF000) == 0xA000 ||
+			(IsVrc4() && (TranslateAddress(address) & 0xF002) == 0x9002);
 	}
 
 private:
@@ -221,7 +234,11 @@ protected:
 		if(_console->IsAudioOnly()) {
 			// The isolated CPU has neither CHR memory nor a PPU.
 			if(IsAudioRegister(addr)) {
-				((addr & 0x2000) ? _prgReg1 : _prgReg0) = value & 0x1F;
+				if((addr & 0xF000) == 0x9000) {
+					_prgMode = (value >> 1) & 1;
+				} else {
+					((addr & 0x2000) ? _prgReg1 : _prgReg0) = value & 0x1F;
+				}
 				UpdatePrgMapping();
 			}
 			return;
@@ -271,7 +288,7 @@ protected:
 	}
 
 public:
-	uint16_t TranslateAddress(uint16_t addr)
+	uint16_t TranslateAddress(uint16_t addr) const
 	{
 		uint32_t A0, A1;
 

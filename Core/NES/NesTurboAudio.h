@@ -142,10 +142,12 @@ private:
 	vector<uint32_t> _externalApuWrites;
 	size_t _apuWritesBeforeCall = 0;
 	vector<DriverEvent> _driverEvents;
+	uint16_t _previousUpdateAddress = 0;
 	std::optional<DriverEvent> _lastPeriodicUpdate;
 	uint8_t _regularDriverFrames = 0;
 	uint8_t _repeatedDriverFrames = 0;
 	uint8_t _silentDriverFrames = 0;
+	std::bitset<8> _driverRamPages;
 	std::bitset<NesTurboAudioRam::CartRamSize> _polledCartRam;
 	std::bitset<NesTurboAudioRam::CartRamSize> _writtenCartRam;
 	uint16_t _callTarget = 0;

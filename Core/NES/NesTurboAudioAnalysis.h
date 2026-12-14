@@ -42,6 +42,7 @@ private:
 		Routine Stop = {};
 		uint16_t Cycle;
 		uint16_t EndCycle = 0;
+		uint16_t ReturnOpcode = 0; // Live discovery only, not needed for evidence replay.
 		uint32_t BeginAccess;
 		uint32_t EndAccess = 0;
 		uint32_t Unsupported;
@@ -116,6 +117,7 @@ private:
 	void Record(AccessType type, uint16_t address, uint8_t value = 0, uint8_t previous = 0, uint32_t prgOffset = UINT32_MAX);
 	bool IsMappedRam(uint16_t address, bool write = false) const;
 	bool IsCancelled() const { return _cancelled && _cancelled->load(); }
+	std::optional<Routine> FindSplitUpdate(NesTurboAudioProfile& profile) const;
 	std::optional<Routine> FindUpdate() const;
 	std::optional<uint32_t> FindDmcPrgBank() const;
 	std::optional<Routine> FindBufferedUpdate(NesTurboAudioProfile& profile) const;

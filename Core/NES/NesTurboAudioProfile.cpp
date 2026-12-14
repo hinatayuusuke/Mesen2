@@ -5,6 +5,13 @@
 
 namespace
 {
+	bool IsVrc4(const RomData& rom)
+	{
+		const auto& info = rom.Info;
+		return (info.MapperID == 21 || info.MapperID == 23 || info.MapperID == 25) &&
+			(info.SubMapperID == 1 || info.SubMapperID == 2);
+	}
+
 	constexpr char SmbPrgHash[] = "FEFA1097449A3A11EBF8C6199E905996C5DC8FBD";
 	constexpr char SmbFdsPrgHash[] = "3634EB60AD0FBC60A07683CDF98CC6A1701B56A0";
 
@@ -59,7 +66,7 @@ namespace
 				}
 			}
 			if((profile.Mapper == NesAudioMapper::Vrc2c && (banks[2] != prgSize - 0x4000 || banks[3] != prgSize - 0x2000)) ||
-				(profile.Mapper == NesAudioMapper::Mmc3 && (banks[3] != prgSize - 0x2000 ||
+				((profile.Mapper == NesAudioMapper::Mmc3 || profile.Mapper == NesAudioMapper::Vrc4) && (banks[3] != prgSize - 0x2000 ||
 				(banks[0] != prgSize - 0x4000 && banks[2] != prgSize - 0x4000))) ||
 				(!profile.Analyzed() && banks[profile.Entry >= 0xC000] + (profile.Entry & 0x3FFF) != profile.EntryOffset) ||
 				(!profile.Banks.empty() && banks <= profile.Banks.back())) {
@@ -170,9 +177,10 @@ bool NesTurboAudioProfile::CanRecord(const RomData& rom)
 		return size >= 0x4000 && size <= 0x80000 && size % 0x4000 == 0 &&
 			std::max(0, rom.SaveRamSize) + std::max(0, rom.WorkRamSize) <= 0x2000;
 	}
-	if(rom.Info.MapperID == 25 && rom.Info.SubMapperID == 3) {
+	if(IsVrc4(rom) || (rom.Info.MapperID == 25 && rom.Info.SubMapperID == 3)) {
+		int ram = std::max(0, rom.SaveRamSize) + std::max(0, rom.WorkRamSize);
 		return size >= 0x8000 && size <= 0x40000 && size % 0x4000 == 0 &&
-			std::max(0, rom.SaveRamSize) + std::max(0, rom.WorkRamSize) == 0x2000;
+			(ram == 0x2000 || (IsVrc4(rom) && ram == 0));
 	}
 	if(rom.Info.MapperID == 4 && rom.Info.SubMapperID == 0) {
 		return size >= 0x8000 && size <= 0x80000 && size % 0x2000 == 0 &&
@@ -204,14 +212,15 @@ std::optional<NesTurboAudioProfile> NesTurboAudioProfile::Find(RomData& rom)
 	NesTurboAudioStorage storage(imageHash);
 	bool mmc3 = rom.Info.MapperID == 4;
 	bool vrc2c = rom.Info.MapperID == 25 && rom.Info.SubMapperID == 3;
-	bool banked = rom.Info.MapperID == 1 || mmc3 || vrc2c;
+	bool vrc4 = IsVrc4(rom);
+	bool banked = rom.Info.MapperID == 1 || mmc3 || vrc2c || vrc4;
 	if(!storage.IsValid() || storage.Profile().empty() || storage.Profile().size() > (banked ? 131072 : 32768)) {
 		return builtin;
 	}
 	std::istringstream in(storage.Profile());
 	string header;
 	NesTurboAudioProfile profile;
-	profile.Mapper = vrc2c ? NesAudioMapper::Vrc2c : mmc3 ? NesAudioMapper::Mmc3 :
+	profile.Mapper = vrc4 ? NesAudioMapper::Vrc4 : vrc2c ? NesAudioMapper::Vrc2c : mmc3 ? NesAudioMapper::Mmc3 :
 		banked ? NesAudioMapper::Mmc1 : NesAudioMapper::Linear;
 	profile.FileHash = storage.Generation();
 	uint32_t address, entry, smb;
@@ -221,9 +230,11 @@ std::optional<NesTurboAudioProfile> NesTurboAudioProfile::Find(RomData& rom)
 	bool buffered = header == "MesenTurboAudio4";
 	bool dmc = header == "MesenTurboAudio5";
 	bool mmc3Format = header == "MesenTurboAudio6";
-	bool vrcFormat = header == "MesenTurboAudio7";
+	bool vrc2cFormat = header == "MesenTurboAudio7";
+	bool vrc4Format = header == "MesenTurboAudio8";
+	bool vrcFormat = vrc2cFormat || vrc4Format;
 	bool analyzed = vrcFormat || mmc3Format || buffered || dmc || header == "MesenTurboAudio3";
-	if(vrc2c != vrcFormat || mmc3 != mmc3Format ||
+	if(vrc2c != vrc2cFormat || vrc4 != vrc4Format || mmc3 != mmc3Format ||
 		(!analyzed && (builtin || header != (banked ? "MesenTurboAudio2" : "MesenTurboAudio1"))) ||
 		(address != 0 && (address < 0x8000 || address > 0xFFFC)) ||
 		entry < 0x8000 || entry > 0xFFFF || smb > 1 || (banked && smb != 0) ||
@@ -250,7 +261,7 @@ std::optional<NesTurboAudioProfile> NesTurboAudioProfile::Find(RomData& rom)
 			profile.DmcPrgBank = sampleBank;
 			buffered = hasOutput != 0;
 		}
-		if(vrc2c) {
+		if(vrcFormat) {
 			unsigned hasDmc;
 			if(!(in >> hasDmc) || hasDmc > 1) {
 				return builtin;
@@ -259,12 +270,22 @@ std::optional<NesTurboAudioProfile> NesTurboAudioProfile::Find(RomData& rom)
 				profile.DmcPrgBank = static_cast<uint32_t>(rom.PrgRom.size() - 0x4000);
 			}
 		}
-		if(mmc3 || vrc2c) {
+		if(mmc3 || vrcFormat) {
 			unsigned hasOutput;
 			if(!(in >> hasOutput) || hasOutput > 1) {
 				return builtin;
 			}
 			buffered = hasOutput != 0;
+		}
+		if(vrc4) {
+			uint32_t other, offset;
+			if(!(in >> other >> offset)) return builtin;
+			if(other || offset) {
+				if(buffered || other == entry || !ValidRoutine(other, offset, rom.PrgRom.size(), profile.PrgBankSize()) ||
+					offset / profile.PrgBankSize() != profile.EntryOffset / profile.PrgBankSize()) return builtin;
+				profile.AlternateUpdate = { static_cast<uint16_t>(other), offset };
+				if(std::binary_search(profile.Commands.begin(), profile.Commands.end(), *profile.AlternateUpdate)) return builtin;
+			}
 		}
 		if(buffered && !ReadOutputBlock(in, profile, rom.PrgRom.size(), banked)) {
 			return builtin;
@@ -292,7 +313,9 @@ std::optional<NesTurboAudioProfile> NesTurboAudioProfile::Find(RomData& rom)
 bool NesTurboAudioProfile::Save(const string& imageHash, const NesTurboAudioSaveOptions& options)
 {
 	std::ostringstream out;
-	out << (Mapper == NesAudioMapper::Vrc2c ? "MesenTurboAudio7\n" : Mapper == NesAudioMapper::Mmc3 ? "MesenTurboAudio6\n" : DmcPrgBank ? "MesenTurboAudio5\n" : OutputBlock ? "MesenTurboAudio4\n" :
+	out << (Mapper == NesAudioMapper::Vrc4 ? "MesenTurboAudio8\n" :
+		Mapper == NesAudioMapper::Vrc2c ? "MesenTurboAudio7\n" : Mapper == NesAudioMapper::Mmc3 ? "MesenTurboAudio6\n" :
+		DmcPrgBank ? "MesenTurboAudio5\n" : OutputBlock ? "MesenTurboAudio4\n" :
 		Analyzed() ? "MesenTurboAudio3\n" : Banked() ? "MesenTurboAudio2\n" : "MesenTurboAudio1\n")
 		<< CallAddress << ' ' << Entry << ' ' << Smb << ' ' << ProgramHash << '\n';
 	for(const vector<uint16_t>* addresses : { &Inputs, &Queues }) {
@@ -328,12 +351,16 @@ bool NesTurboAudioProfile::Save(const string& imageHash, const NesTurboAudioSave
 		}
 		out << '\n';
 	}
-	if(Mapper == NesAudioMapper::Vrc2c) {
+	if(IsVrc()) {
 		out << DmcPrgBank.has_value() << ' ' << OutputBlock.has_value() << '\n';
 	} else if(Mapper == NesAudioMapper::Mmc3) {
 		out << OutputBlock.has_value() << '\n';
 	} else if(DmcPrgBank) {
 		out << *DmcPrgBank << ' ' << OutputBlock.has_value() << '\n';
+	}
+	if(Mapper == NesAudioMapper::Vrc4) {
+		const auto other = AlternateUpdate.value_or(Routine{});
+		out << other.first << ' ' << other.second << '\n';
 	}
 	if(OutputBlock) {
 		const auto& [start, stop] = *OutputBlock;

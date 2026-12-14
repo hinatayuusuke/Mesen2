@@ -50,7 +50,7 @@ NesAudioMapper NesTurboAudio::MapperKind(const BaseMapper* mapper)
 {
 	if(dynamic_cast<const MMC1*>(mapper)) return NesAudioMapper::Mmc1;
 	if(dynamic_cast<const MMC3*>(mapper)) return NesAudioMapper::Mmc3;
-	if(dynamic_cast<const VRC2_4*>(mapper)) return NesAudioMapper::Vrc2c;
+	if(auto* vrc = dynamic_cast<const VRC2_4*>(mapper)) return vrc->IsVrc4() ? NesAudioMapper::Vrc4 : NesAudioMapper::Vrc2c;
 	return NesAudioMapper::Linear;
 }
 
@@ -64,21 +64,22 @@ BaseMapper* NesTurboAudio::GetAudioMapper(NesConsole& console)
 bool NesTurboAudio::Uses8kBanks(const BaseMapper* mapper)
 {
 	auto kind = MapperKind(mapper);
-	return kind == NesAudioMapper::Mmc3 || kind == NesAudioMapper::Vrc2c;
+	return kind == NesAudioMapper::Mmc3 || kind == NesAudioMapper::Vrc2c || kind == NesAudioMapper::Vrc4;
 }
 
 bool NesTurboAudio::IsAudioRegister(const BaseMapper* mapper, uint16_t address)
 {
 	switch(MapperKind(mapper)) {
 		case NesAudioMapper::Mmc3: return MMC3::IsAudioRegister(address);
-		case NesAudioMapper::Vrc2c: return VRC2_4::IsAudioRegister(address);
+		case NesAudioMapper::Vrc2c:
+		case NesAudioMapper::Vrc4: return static_cast<const VRC2_4*>(mapper)->IsAudioRegister(address);
 		default: return false;
 	}
 }
 
 bool NesTurboAudio::MapsDmcBank(BaseMapper* mapper, uint32_t offset)
 {
-	// DMC addresses refer to the upper 16 KiB. A VRC2c maps it in two
+	// DMC addresses refer to the upper 16 KiB. VRC replay requires two
 	// fixed pages, independent of swaps in the music data window at $A000.
 	if(!mapper) return true;
 	auto lo = mapper->GetAbsoluteAddress(0xC000);
@@ -302,8 +303,11 @@ bool NesTurboAudio::StartAudio(bool forPlayback)
 		return false;
 	}
 	const auto dmc = _console.GetApu()->GetState().Dmc;
+	// VRC4 can enter with a switched $C000 page even when the driver
+	// never plays samples. Check the fixed window at each DMA read.
+	const bool needsWindow = _profile.Mapper != NesAudioMapper::Vrc4 || dmc.BytesRemaining != 0;
 	if(forPlayback && _profile.HasDmcWindow() && (dmc.IrqEnabled || dmc.Loop ||
-		!MapsDmcBank(mapper, _profile.DmcWindowStart()))) {
+		(needsWindow && !MapsDmcBank(mapper, _profile.DmcWindowStart())))) {
 		return false;
 	}
 	_audioConsole.reset(new NesConsole(emu, *this));
@@ -369,12 +373,12 @@ bool NesTurboAudio::IsDriverEntry(uint16_t address) const
 		}
 		auto command = std::lower_bound(_profile.Commands.begin(), _profile.Commands.end(), NesTurboAudioProfile::Routine{ address, 0 });
 		bool blockStart = _profile.OutputBlock && address == _profile.OutputBlock->Start.first;
-		if(address != _profile.Entry && !blockStart && (command == _profile.Commands.end() || command->first != address)) {
+		if(!_profile.IsUpdateAddress(address) && !blockStart && (command == _profile.Commands.end() || command->first != address)) {
 			return false;
 		}
 		int32_t offset = _console.GetMapper()->GetAbsoluteAddress(address).Address;
 		NesTurboAudioProfile::Routine routine{ address, static_cast<uint32_t>(offset) };
-		return offset >= 0 && ((address == _profile.Entry && routine.second == _profile.EntryOffset) ||
+		return offset >= 0 && (_profile.IsUpdate(routine) ||
 			(blockStart && routine == _profile.OutputBlock->Start) ||
 			std::binary_search(_profile.Commands.begin(), _profile.Commands.end(), routine));
 	}
@@ -432,8 +436,8 @@ void NesTurboAudio::CaptureDriverCall(uint16_t address)
 	}
 
 	DriverEvent event{ address };
-	event.Periodic = address == _profile.Entry && (!_profile.Analyzed() ||
-		_console.GetMapper()->GetAbsoluteAddress(address).Address == static_cast<int32_t>(_profile.EntryOffset));
+	event.Periodic = _profile.IsUpdateAddress(address) && (!_profile.Analyzed() ||
+		_profile.IsUpdate({ address, static_cast<uint32_t>(_console.GetMapper()->GetAbsoluteAddress(address).Address) }));
 	if(_profile.OutputBlock && address == _profile.OutputBlock->Start.first &&
 		_console.GetMapper()->GetAbsoluteAddress(address).Address == static_cast<int32_t>(_profile.OutputBlock->Start.second)) {
 		event.Stop = _profile.OutputBlock->End;
@@ -450,10 +454,10 @@ void NesTurboAudio::CaptureDriverCall(uint16_t address)
 		}
 		event.Mapper = GetMapperState(*mapper);
 		event.Banks = GetPrgBanks(*mapper);
-		// VRC2c has two independent data windows, no PRG mode or IRQ register.
+		// VRC drivers frequently switch data pages independently of code.
 		// IsDriverEntry checks the physical code address. Let a newly selected
 		// data page follow it, then verify the full mapping on the isolated CPU.
-		if(_profile.Analyzed() && _profile.Mapper != NesAudioMapper::Vrc2c &&
+		if(_profile.Analyzed() && !_profile.IsVrc() &&
 			!std::binary_search(_profile.Banks.begin(), _profile.Banks.end(), event.Banks)) {
 			FallBackForFrame(_profile.Uses8kBanks());
 			return;
@@ -586,7 +590,12 @@ void NesTurboAudio::ObserveSourceWrite(uint16_t address, uint8_t value)
 		// that byte before writing it. Leave per-call inputs to CaptureDriverCall.
 		bool polled = _profile.Uses8kBanks() && address >= 0x6000 && _polledCartRam[address - 0x6000] &&
 			!std::binary_search(_profile.Inputs.begin(), _profile.Inputs.end(), address);
-		if(polled || std::binary_search(_profile.SharedRam.begin(), _profile.SharedRam.end(), address)) {
+		// A delayed request may store its countdown and command in
+		// separate arrays. Only the countdown is read before it expires.
+		// Forward external writes to the driver's observed data pages,
+		// preserving the isolated CPU's own countdown at normal speed.
+		bool driverPage = address < 0x800 && _driverRamPages[address >> 8];
+		if(polled || driverPage || std::binary_search(_profile.SharedRam.begin(), _profile.SharedRam.end(), address)) {
 			QueueDriverEvent({ address, value });
 		}
 		return;
@@ -714,6 +723,16 @@ bool NesTurboAudio::RenderDriverFrame(bool playAudio)
 		return event.Periodic && !event.Stop.first;
 	});
 	const DriverEvent* lastUpdate = update == _driverEvents.rend() ? nullptr : &*update;
+	if(_profile.AlternateUpdate && lastUpdate) {
+		// At even speeds always taking the last call would skip one phase forever.
+		for(const auto& event : _driverEvents) {
+			if(event.Periodic && event.Address != _previousUpdateAddress) {
+				lastUpdate = &event;
+				break;
+			}
+		}
+		_previousUpdateAddress = lastUpdate->Address;
+	}
 	if(bankedPlayback && !lastUpdate) {
 		FallBackForFrame(false);
 		return true;
@@ -764,7 +783,10 @@ bool NesTurboAudio::RenderDriverFrame(bool playAudio)
 		_silentDriverFrames = lostSound ? _silentDriverFrames + 1 : 0;
 		// At different tempos a musical rest need not line up with the game's
 		// audio. Keep the isolated CPU and its song position through short rests.
-		if(_silentDriverFrames >= SilenceTimeoutFrames) {
+		// A delayed command can count down on only one of two alternating
+		// updates. Allow the same number of ticks before declaring it lost.
+		unsigned timeout = _profile.AlternateUpdate ? 2 * SilenceTimeoutFrames : SilenceTimeoutFrames;
+		if(_silentDriverFrames >= timeout) {
 			// A partial profile can miss a song request while remaining executable.
 			// Use the live buffer and take a fresh snapshot at the next entry.
 			FallBackForFrame(true);
@@ -937,8 +959,10 @@ void NesTurboAudio::Reset(bool clearAudio)
 	_externalApuWrites.clear();
 	_apuWritesBeforeCall = 0;
 	_driverEvents.clear();
+	_previousUpdateAddress = 0;
 	_lastPeriodicUpdate.reset();
 	_regularDriverFrames = _repeatedDriverFrames = _silentDriverFrames = 0;
+	_driverRamPages.reset();
 	_polledCartRam.reset();
 	_writtenCartRam.reset();
 	_insideDriverCall = false;
@@ -991,6 +1015,10 @@ void NesTurboAudio::WriteRam(uint16_t address, uint8_t value)
 
 void NesTurboAudio::OnRead(uint16_t address, uint8_t value, MemoryOperationType operation)
 {
+	if(_profile.AlternateUpdate && address < 0x2000 && operation == MemoryOperationType::Read) {
+		unsigned page = (address & 0x7FF) >> 8;
+		if(page >= 2) _driverRamPages.set(page); // Exclude zero page and stack.
+	}
 	if(_profile.Analyzed() && address == 0x4015) {
 		if(_timedApuAccesses && operation != MemoryOperationType::DmaRead) {
 			_timedApuAccesses->push_back({ static_cast<uint16_t>(_audioConsole->GetMasterClock() - _verificationStart), address, value, true });

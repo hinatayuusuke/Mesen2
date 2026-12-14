@@ -81,6 +81,7 @@ void NesTurboAudioAnalysis::MarkDiscontinuity()
 void NesTurboAudioAnalysis::CloseCall(Call& call, bool cleanExit)
 {
 	uint64_t cycle = _console.GetMasterClock() - _frame.StartCycle;
+	call.ReturnOpcode = _instruction;
 	call.EndCycle = static_cast<uint16_t>(cycle);
 	call.EndAccess = static_cast<uint32_t>(_frame.Accesses.size());
 	call.Safe = cleanExit && _unsupported == call.Unsupported && cycle >= call.Cycle && cycle - call.Cycle <= NesTurboAudio::MaxRoutineCycles;
@@ -307,6 +308,46 @@ std::optional<uint32_t> NesTurboAudioAnalysis::FindDmcPrgBank() const
 	return bank;
 }
 
+// Two periodic entry points can share an RTS. A common inner loop may
+// appear more often than either entry, but misses the setup of each voice.
+std::optional<NesTurboAudioAnalysis::Routine> NesTurboAudioAnalysis::FindSplitUpdate(NesTurboAudioProfile& profile) const
+{
+	struct Coverage
+	{
+		std::set<Routine> Entries;
+		size_t Frames = 0, Tonal = 0, Switches = 0;
+		Routine Last = {};
+	};
+	std::map<std::pair<uint32_t, uint16_t>, Coverage> groups;
+	for(const auto& frame : _frames) {
+		std::set<std::pair<uint32_t, uint16_t>> seen;
+		for(const auto& call : frame.Calls) {
+			if(!call.Safe || call.ReturnOpcode < 0x8000 || call.Entry.first / 0x2000 != call.ReturnOpcode / 0x2000) continue;
+			auto key = std::make_pair(call.Entry.second / 0x2000, call.ReturnOpcode);
+			// Keep the outermost entry, skipping tail jumps to the same return.
+			if(!seen.insert(key).second) continue;
+			auto& group = groups[key];
+			group.Entries.insert(call.Entry);
+			group.Frames++;
+			group.Tonal += call.TonalWrites != 0;
+			group.Switches += group.Last != call.Entry;
+			group.Last = call.Entry;
+		}
+	}
+	size_t best = 0;
+	std::optional<Routine> entry;
+	for(const auto& [key, group] : groups) {
+		// Require both high frame coverage and frequent alternation, so a
+		// sporadic command sharing the same return cannot become an update.
+		if(group.Entries.size() != 2 || group.Frames < MinAudioFrames || group.Frames * 5 < _frames.size() * 4 ||
+			group.Switches * 5 < group.Frames * 4 || group.Tonal < 4 || group.Tonal <= best) continue;
+		best = group.Tonal;
+		entry = *group.Entries.begin();
+		profile.AlternateUpdate = *group.Entries.rbegin();
+	}
+	return entry;
+}
+
 std::optional<NesTurboAudioAnalysis::Routine> NesTurboAudioAnalysis::FindUpdate() const
 {
 	struct Coverage
@@ -485,9 +526,8 @@ vector<const NesTurboAudioAnalysis::Call*> NesTurboAudioAnalysis::SelectCalls(co
 {
 	vector<const Call*> selected;
 	uint16_t endCycle = 0;
-	Routine update{ profile.Entry, profile.EntryOffset };
 	for(const Call& call : frame.Calls) {
-		if(call.Cycle >= endCycle && (call.Entry == update || std::binary_search(profile.Commands.begin(), profile.Commands.end(), call.Entry))) {
+		if(call.Cycle >= endCycle && (profile.IsUpdate(call.Entry) || std::binary_search(profile.Commands.begin(), profile.Commands.end(), call.Entry))) {
 			selected.push_back(&call);
 			endCycle = call.EndCycle;
 		}
@@ -512,6 +552,9 @@ vector<NesTurboAudioAnalysis::Routine> NesTurboAudioAnalysis::FindCommands(const
 		auto updates = SelectCalls(frame, profile);
 		for(const Call& call : frame.Calls) {
 			if(!call.Safe || std::any_of(updates.begin(), updates.end(), [&](const Call* update) {
+				// A delayed request can call the same command from inside the
+				// update. Replay that invocation as part of the enclosing call.
+				if(profile.AlternateUpdate && call.Cycle > update->Cycle && call.EndCycle <= update->EndCycle) return false;
 				return call.Cycle < update->EndCycle && call.EndCycle > update->Cycle;
 			})) {
 				ineligible.insert(call.Entry);
@@ -523,13 +566,17 @@ vector<NesTurboAudioAnalysis::Routine> NesTurboAudioAnalysis::FindCommands(const
 	for(const Frame& frame : _frames) {
 		uint16_t endCycle = 0;
 		for(const Call& call : frame.Calls) {
+			if(profile.AlternateUpdate && profile.IsUpdate(call.Entry)) {
+				endCycle = std::max(endCycle, call.EndCycle);
+				continue;
+			}
 			if(call.Cycle < endCycle || call.BeginAccess == call.EndAccess || ineligible.count(call.Entry)) {
 				continue;
 			}
 			const bool inSoundBank = call.Entry.second / profile.PrgBankSize() == profile.EntryOffset / profile.PrgBankSize();
-			if(!inSoundBank && (soundBankOnly || profile.Mapper == NesAudioMapper::Vrc2c ||
+			if(!inSoundBank && (soundBankOnly || profile.IsVrc() ||
 				(profile.Uses8kBanks() && !call.ApuWrites))) {
-				// Avoid capturing an entire VRC2c bank-switch wrapper as a command.
+				// Avoid capturing an entire VRC bank-switch wrapper as a command.
 				// Game routines in other 8 KiB banks can write to sound RAM as a
 				// side effect. Forward their writes without replaying the caller.
 				continue;
@@ -612,7 +659,7 @@ NesTurboAudio::DriverEvent NesTurboAudioAnalysis::MakeDriverEvent(const Call& ca
 	NesTurboAudio::DriverEvent event{ call.Entry.first };
 	event.Cpu = call.Cpu;
 	event.Stop = call.Stop;
-	event.Periodic = event.Stop.first || call.Entry == Routine{ profile.Entry, profile.EntryOffset };
+	event.Periodic = event.Stop.first || profile.IsUpdate(call.Entry);
 	if(!event.Stop.first) {
 		event.Cpu.SP += 2;
 	}
@@ -706,7 +753,7 @@ bool NesTurboAudioAnalysis::VerifyMelody(const NesTurboAudioProfile& profile, si
 			}
 			// A request made immediately after the first update must not be moved
 			// ahead of it by grouping the first few game frames together.
-			const size_t first = profile.Mapper == NesAudioMapper::Vrc2c && passage.front().StartsWithRequest ? 0 : stride - 1;
+			const size_t first = profile.IsVrc() && passage.front().StartsWithRequest ? 0 : stride - 1;
 			for(size_t i = first; i < passage.size(); i += stride) {
 				if(IsCancelled()) {
 					return false;
@@ -798,7 +845,7 @@ bool NesTurboAudioAnalysis::VerifyMelody(const NesTurboAudioProfile& profile, si
 			(!profile.OutputBlock || calls.front()->Stop == profile.OutputBlock->End);
 		if(profile.Uses8kBanks() && !profile.OutputBlock) {
 			expectedCalls = std::count_if(calls.begin(), calls.end(), [&](const Call* call) {
-				return call->Entry == update;
+				return profile.IsUpdate(call->Entry);
 			}) == 1;
 		}
 		bool steady = expectedCalls && std::all_of(calls.begin(), calls.end(), [](const Call* call) { return call->Safe; });
@@ -969,7 +1016,7 @@ bool NesTurboAudioAnalysis::Verify(NesTurboAudioProfile& profile, size_t previou
 				}
 				if(event.Stop.first) {
 					replayedOutput = true;
-				} else if(call.Entry == Routine{ profile.Entry, profile.EntryOffset }) {
+				} else if(profile.IsUpdate(call.Entry)) {
 					updates += !previous;
 					replayedUpdate |= replayedOutput;
 				} else {
@@ -1045,7 +1092,7 @@ bool NesTurboAudioAnalysis::Verify(NesTurboAudioProfile& profile, size_t previou
 			return error("unsupported DMC access");
 		}
 		auto channels = NesTurboAudio::GetChannels(*shadow);
-		if(profile.Mapper == NesAudioMapper::Vrc2c && profile.DmcPrgBank && !hadPendingByte) {
+		if(profile.IsVrc() && profile.DmcPrgBank && !hadPendingByte) {
 			// The byte-count discrepancy must be exactly the opposite of
 			// the difference in the two DMC remaining-length counters.
 			if(dmcExpected.size() == dmcObserved.size() + 1 && channels[4] == frame.Channels[4] + 1) {
@@ -1096,14 +1143,18 @@ TurboAudioResult NesTurboAudioAnalysis::Finish(NesTurboAudioProfile& profile, co
 		return TurboAudioResult::LegacyCoverageRequired;
 	}
 
+	NesTurboAudioProfile base;
+	base.Mapper = NesTurboAudio::MapperKind(_mapper);
 	std::optional<uint32_t> sampleBank;
 	if(previous && previous->DmcPrgBank) {
 		sampleBank = previous->DmcPrgBank;
-	} else if(NesTurboAudio::MapperKind(_mapper) != NesAudioMapper::Mmc3) {
+	} else if(base.Mapper != NesAudioMapper::Mmc3) {
 		sampleBank = FindDmcPrgBank();
+		if(base.Mapper == NesAudioMapper::Vrc4 && sampleBank &&
+			*sampleBank + 0x4000 != _console.GetEmulator()->GetMemory(MemoryType::NesPrgRom).Size) {
+			sampleBank.reset();
+		}
 	}
-	NesTurboAudioProfile base;
-	base.Mapper = NesTurboAudio::MapperKind(_mapper);
 	base.Driver = NesTurboAudioDriver::Analyzed;
 	base.ProgramHash = _programHash;
 	if(_mapper) {
@@ -1114,6 +1165,7 @@ TurboAudioResult NesTurboAudioAnalysis::Finish(NesTurboAudioProfile& profile, co
 	if(previous) {
 		base.Entry = previous->Entry;
 		base.EntryOffset = previous->EntryOffset;
+		base.AlternateUpdate = previous->AlternateUpdate;
 		base.OutputBlock = previous->OutputBlock;
 		vector<Frame> history;
 		TurboAudioResult loaded = LoadEvidence(*previous, history);
@@ -1131,7 +1183,9 @@ TurboAudioResult NesTurboAudioAnalysis::Finish(NesTurboAudioProfile& profile, co
 			_frames = std::move(history);
 		}
 	} else {
-		auto update = FindUpdate();
+		std::optional<Routine> update;
+		if(base.Mapper == NesAudioMapper::Vrc4) update = FindSplitUpdate(base);
+		if(!update) update = FindUpdate();
 		if(!update) {
 			update = FindBufferedUpdate(base);
 		}
@@ -1183,9 +1237,9 @@ TurboAudioResult NesTurboAudioAnalysis::Finish(NesTurboAudioProfile& profile, co
 		}
 	} else if(previous) {
 		profile = *previous;
-		// Prefer a newly observed VRC2c command to treating all its writes as
+		// Prefer a newly observed VRC command to treating all its writes as
 		// external effects. Keep it only if the combined history still verifies.
-		if(profile.Mapper == NesAudioMapper::Vrc2c) {
+		if(profile.IsVrc()) {
 			auto candidates = FindCommands({}, base, true);
 			for(const auto& call : candidates) {
 				auto pos = std::lower_bound(profile.Commands.begin(), profile.Commands.end(), call);

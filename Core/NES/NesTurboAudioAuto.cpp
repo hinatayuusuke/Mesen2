@@ -29,8 +29,8 @@ namespace
 		// A new song or effect might only be observed after leaving the title.
 		// Add verified requests without replacing the playing CPU or invalidating
 		// per-call input snapshots. Changes to the driver itself must still wait.
-		if(current.Mapper != NesAudioMapper::Vrc2c || current.Mapper != next.Mapper ||
-			current.Entry != next.Entry || current.EntryOffset != next.EntryOffset ||
+		if(!current.IsVrc() || current.Mapper != next.Mapper ||
+			current.AlternateUpdate != next.AlternateUpdate || current.Entry != next.Entry || current.EntryOffset != next.EntryOffset ||
 			current.ProgramHash != next.ProgramHash || current.Inputs != next.Inputs ||
 			current.OutputBlock || next.OutputBlock || !current.HasDmcWindow() || !next.HasDmcWindow() ||
 			current.DmcWindowStart() != next.DmcWindowStart()) {
@@ -46,7 +46,7 @@ namespace
 	{
 		bool sameOutput = a.OutputBlock.has_value() == b.OutputBlock.has_value() &&
 			(!a.OutputBlock || (a.OutputBlock->Start == b.OutputBlock->Start && a.OutputBlock->End == b.OutputBlock->End));
-		return a.Mapper == b.Mapper && a.Entry == b.Entry && a.EntryOffset == b.EntryOffset && a.Banks == b.Banks &&
+		return a.Mapper == b.Mapper && a.AlternateUpdate == b.AlternateUpdate && a.Entry == b.Entry && a.EntryOffset == b.EntryOffset && a.Banks == b.Banks &&
 			a.Inputs == b.Inputs && a.Commands == b.Commands && a.DirectWrites == b.DirectWrites &&
 			a.SharedRam == b.SharedRam && a.DmcPrgBank == b.DmcPrgBank && sameOutput;
 	}
@@ -330,8 +330,8 @@ void NesTurboAudioAuto::ObserveInstruction(uint16_t address)
 		return;
 	}
 	const auto& profile = _console._turboAudio->_profile;
-	if(profile.Uses8kBanks() && address == profile.Entry &&
-		_console.GetMapper()->GetAbsoluteAddress(address).Address == static_cast<int32_t>(profile.EntryOffset)) {
+	if(profile.Uses8kBanks() && profile.IsUpdateAddress(address) &&
+		profile.IsUpdate({ address, static_cast<uint32_t>(_console.GetMapper()->GetAbsoluteAddress(address).Address) })) {
 		auto banks = NesTurboAudio::GetPrgBanks(*_console.GetMapper());
 		if(!std::binary_search(profile.Banks.begin(), profile.Banks.end(), banks)) {
 			// A new mapping can change the music data while keeping all the APU writers.
@@ -567,9 +567,10 @@ bool NesTurboAudioAuto::Replay(NesConsole& console, const Window& window, const 
 		uint64_t hash = InitialHash;
 		console._audioReplayHash = &hash;
 		input.Inputs = &frame.Inputs;
-		// Reproduce cold boot too, but keep the RAM clear at power-on out of
-		// dependency inference. The first sound update will copy the live state.
-		bool traceFrame = analysis && (window.Start.Number > 1 || frame.Number >= 32);
+		// On VRC4 the reset command can also be the stop command used at
+		// scene transitions. Keep it in the recording for verification.
+		bool traceFrame = analysis && (window.Start.Number > 1 || frame.Number >= 32 ||
+			NesTurboAudio::MapperKind(console.GetMapper()) == NesAudioMapper::Vrc4);
 		if(traceFrame) {
 			analysis->BeginFrame();
 		}
