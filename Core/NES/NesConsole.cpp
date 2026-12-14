@@ -100,7 +100,7 @@ bool NesConsole::UsesNesTurboAudio() const
 
 void NesConsole::ObserveTurboAudioInstruction(uint16_t address, uint8_t opcode)
 {
-	if(_turboAudioAuto && (_turboAudio->_profile.Mmc3 || !_turboAudio->_profile.Commands.empty())) {
+	if(_turboAudioAuto && (_turboAudio->_profile.Uses8kBanks() || !_turboAudio->_profile.Commands.empty())) {
 		_turboAudioAuto->ObserveInstruction(address);
 	}
 	_turboAudio->ObserveSourceInstruction(address, opcode);
@@ -405,7 +405,7 @@ void NesConsole::InternalRunFrame()
 	}
 	if(_turboAudio) {
 		_turboAudio->BeginFrame();
-		if(_turboAudio->_profile.Mmc3 && _turboAudio->_frameSpeed) {
+		if(_turboAudio->_profile.Uses8kBanks() && _turboAudio->_frameSpeed) {
 			// Keep native samples available until the compensated frame is ready.
 			_mixer->DeferOutput();
 		}

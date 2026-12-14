@@ -24,11 +24,29 @@ namespace
 		return type == ControllerType::None || type == ControllerType::NesController;
 	}
 
+	bool CanExtendVrcPlayback(const NesTurboAudioProfile& current, const NesTurboAudioProfile& next)
+	{
+		// A new song or effect might only be observed after leaving the title.
+		// Add verified requests without replacing the playing CPU or invalidating
+		// per-call input snapshots. Changes to the driver itself must still wait.
+		if(current.Mapper != NesAudioMapper::Vrc2c || current.Mapper != next.Mapper ||
+			current.Entry != next.Entry || current.EntryOffset != next.EntryOffset ||
+			current.ProgramHash != next.ProgramHash || current.Inputs != next.Inputs ||
+			current.OutputBlock || next.OutputBlock || !current.HasDmcWindow() || !next.HasDmcWindow() ||
+			current.DmcWindowStart() != next.DmcWindowStart()) {
+			return false;
+		}
+		auto includes = [](const auto& before, const auto& after) {
+			return std::includes(after.begin(), after.end(), before.begin(), before.end());
+		};
+		return includes(current.Commands, next.Commands) && includes(current.SharedRam, next.SharedRam);
+	}
+
 	bool SamePlayback(const NesTurboAudioProfile& a, const NesTurboAudioProfile& b)
 	{
 		bool sameOutput = a.OutputBlock.has_value() == b.OutputBlock.has_value() &&
 			(!a.OutputBlock || (a.OutputBlock->Start == b.OutputBlock->Start && a.OutputBlock->End == b.OutputBlock->End));
-		return a.Mmc3 == b.Mmc3 && a.Entry == b.Entry && a.EntryOffset == b.EntryOffset && a.Banks == b.Banks &&
+		return a.Mapper == b.Mapper && a.Entry == b.Entry && a.EntryOffset == b.EntryOffset && a.Banks == b.Banks &&
 			a.Inputs == b.Inputs && a.Commands == b.Commands && a.DirectWrites == b.DirectWrites &&
 			a.SharedRam == b.SharedRam && a.DmcPrgBank == b.DmcPrgBank && sameOutput;
 	}
@@ -261,7 +279,7 @@ void NesTurboAudioAuto::ObserveWrite(uint16_t address, uint8_t value)
 		_frame.TonalWrites |= address <= 0x400f;
 		if(address == 0x4015 && (value & 0x10)) {
 			_frame.DmcWrites = true;
-			if(_console._turboAudio && !_console._turboAudio->_profile.Mmc3 && !_console._turboAudio->_profile.DmcPrgBank) {
+			if(_console._turboAudio && _console._turboAudio->_profile.Mapper != NesAudioMapper::Mmc3 && !_console._turboAudio->_profile.DmcPrgBank) {
 				RecordKey(DmcUpgrade);
 			}
 		}
@@ -312,7 +330,7 @@ void NesTurboAudioAuto::ObserveInstruction(uint16_t address)
 		return;
 	}
 	const auto& profile = _console._turboAudio->_profile;
-	if(profile.Mmc3 && address == profile.Entry &&
+	if(profile.Uses8kBanks() && address == profile.Entry &&
 		_console.GetMapper()->GetAbsoluteAddress(address).Address == static_cast<int32_t>(profile.EntryOffset)) {
 		auto banks = NesTurboAudio::GetPrgBanks(*_console.GetMapper());
 		if(!std::binary_search(profile.Banks.begin(), profile.Banks.end(), banks)) {
@@ -446,11 +464,12 @@ bool NesTurboAudioAuto::CollectWorker(bool preservePlayback)
 	_coverageHash = result.Profile.FileHash;
 	const bool verifiedDmc = result.Profile.DmcPrgBank.has_value();
 	auto* audio = _console._turboAudio.get();
-	if(audio && !audio->_invalidProgram && SamePlayback(audio->_profile, result.Profile)) {
+	if(audio && !audio->_invalidProgram &&
+		(SamePlayback(audio->_profile, result.Profile) || CanExtendVrcPlayback(audio->_profile, result.Profile))) {
 		audio->_profile = std::move(result.Profile);
 		_deferredProfile.reset();
-	} else if(audio && audio->IsActive() && (preservePlayback || audio->_profile.Mmc3)) {
-		// Replacing a running MMC3 driver reloads music from the faster game
+	} else if(audio && audio->IsActive() && (preservePlayback || audio->_profile.Uses8kBanks())) {
+		// Replacing a running banked driver reloads music from the faster game
 		// clock. Keep the verified update for the next inactive frame instead.
 		_deferredProfile = std::move(result.Profile);
 	} else {

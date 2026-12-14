@@ -166,7 +166,13 @@ void NesTurboAudioAnalysis::SerializeEvidenceFrame(EvidenceBuffer& buffer, Frame
 		buffer.Number(call.Cpu.X);
 		buffer.Number(call.Cpu.Y);
 		buffer.Number(call.Cpu.PS);
-		if(NesTurboAudio::IsMmc3(_mapper)) {
+		if(NesTurboAudio::MapperKind(_mapper) == NesAudioMapper::Vrc2c) {
+			if(buffer.Reading) call.Mapper = VRC2_4::AudioState{};
+			auto& mapper = std::get<VRC2_4::AudioState>(call.Mapper);
+			buffer.Number(mapper.Prg0);
+			buffer.Number(mapper.Prg1);
+			for(auto& bank : call.Banks) buffer.Number(bank);
+		} else if(NesTurboAudio::MapperKind(_mapper) == NesAudioMapper::Mmc3) {
 			if(buffer.Reading) {
 				call.Mapper = MMC3::AudioState{};
 			}
@@ -238,7 +244,7 @@ bool NesTurboAudioAnalysis::ValidateEvidenceFrame(const Frame& frame, size_t prg
 				}
 				break;
 			case AccessType::MapperWrite:
-				if(!NesTurboAudio::IsMmc3(_mapper) || !MMC3::IsAudioRegister(access.Address)) {
+				if(!NesTurboAudio::IsAudioRegister(_mapper, access.Address)) {
 					return false;
 				}
 				break;
@@ -271,7 +277,7 @@ TurboAudioResult NesTurboAudioAnalysis::LoadEvidence(const NesTurboAudioProfile&
 		return TurboAudioResult::VerificationHistoryFull;
 	}
 
-	const string signature = "MTAE1" + _imageHash + _programHash + (profile.Mmc3 ? '4' : _mapper ? '1' : '0');
+	const string signature = "MTAE1" + _imageHash + _programHash + static_cast<char>(NesTurboAudio::MapperKind(_mapper));
 	const size_t prgSize = _console.GetEmulator()->GetMemory(MemoryType::NesPrgRom).Size;
 	size_t bytes = _traceBytes;
 	size_t segments = 0;
@@ -358,7 +364,7 @@ unique_ptr<NesTurboAudioEvidence> NesTurboAudioAnalysis::SaveEvidence(const vect
 	}
 
 	std::ofstream out(evidence->Path, std::ios::binary | std::ios::trunc);
-	out << "MTAE1" << _imageHash << _programHash << (NesTurboAudio::IsMmc3(_mapper) ? '4' : _mapper ? '1' : '0');
+	out << "MTAE1" << _imageHash << _programHash << static_cast<char>(NesTurboAudio::MapperKind(_mapper));
 	for(size_t start = 0; out && start < frames.size(); start += FramesPerBlock) {
 		if(IsCancelled()) {
 			out.setstate(std::ios::failbit);

@@ -1,10 +1,10 @@
-# Mesen2 Turbo  Windows x64 / RetroArch
+# Mesen2 Turbo  Linux x86-64・Windows x64 / RetroArch
 
 [libretro/MesenCE の 10c91dd](https://github.com/libretro/MesenCE/commit/10c91ddd0785f371f36c6e287a95ce8563ad6670) に、[Mesen2 等速音声版の 0c64d6c](https://github.com/hinatayuusuke/Mesen2/commit/0c64d6ce707d4e790d31a914abf8194a455130c4) のNES音声処理を移植しました。スタンドアロン版のブランチはそのまま使えます。
 
 ## 導入
 
-1. 64ビット版RetroArchを終了します。ZIP内の `cores/mesen2_turbo_libretro.dll` をコアのディレクトリへ、`info/mesen2_turbo_libretro.info` をコア情報のディレクトリへコピーします。実際の場所は「設定 → ディレクトリ」で確認できます。
+1. 64ビット版RetroArchを終了します。ZIP内の `cores/mesen2_turbo_libretro.so`（Windows版は `mesen2_turbo_libretro.dll`）をコアのディレクトリへ、`info/mesen2_turbo_libretro.info` をコア情報のディレクトリへコピーします。実際の場所は「設定 → ディレクトリ」で確認できます。
 2. FDSの場合は手元の `disksys.rom` をシステム／BIOSディレクトリに配置します。ROMとBIOSは同梱していません。
 3. 「コアをロード」で **Mesen2 Turbo** を選んでゲームを開きます。初期状態は等速です。ポート1の **R3** を1回押すと2倍速、もう1回押すと等速になります。長押しで繰り返し切り替わることはありません。
 
@@ -23,12 +23,31 @@ RetroArch標準の早送りを同時に使うと、コアへの呼び出し自�
 ## 対応範囲と解析データ
 
 - 等速音声の対象は対応するNTSC版NES・FDSです。FDS版スーパーマリオなどは対象イメージを識別して内蔵設定を使います。FDSの汎用解析はありません。
-- 対象のiNES形式のNROM、MMC1、MMC3では、プレイ中に自動で音声処理を記録し、別のエミュレーターで2・3・4倍速を検証します。手動解析の操作はありません。初回は曲の鳴る場面をしばらくプレイしてください。ゲームによっては設定が作成されません。
+- 対象のiNES形式のNROM、MMC1、MMC3、VRC2cでは、プレイ中に自動で音声処理を記録し、別のエミュレーターで2・3・4倍速を検証します。手動解析の操作はありません。初回は曲の鳴る場面をしばらくプレイしてください。ゲームによっては設定が作成されません。
 - 未対応の曲、解析完了前、再現できないDMC再生などではゲーム側の音声を倍速で出力します。等速音声が有効になるとログに `normal-speed driver active` と表示されます。
 - 解析結果はコアが使うセーブ先の `TurboAudio/<ROMのSHA-1>.zip` に保存されます。コア別・機種別の保存設定により親フォルダは変わります。既存版の同じROMのZIPは展開せずにこの場所にコピーできます。上書きする場合は事前にバックアップしてください。解析記録を含むため、ZIPが数十MBになることがあります。
 - ステート読み込み時は解析中の区間と一時音声をリセットします。別のコアやスタンドアロン版のステートとの互換性は保証されません。
 
-## ビルドとテスト
+## コナミ VRC2c
+
+- 『がんばれゴエモン外伝 きえた黄金キセル』日本版 Rev 1 で動作を確認しました。Mapper 25、Submapper 3、8 KiBのカートリッジRAMを持つ構成が対象です。同じMapper 25のVRC4や、チップを特定できない構成には適用しません。
+- 初回は等速で「はじめる」から文字速度選択、冒頭イベントまで進めてください。タイトル画面だけで作ったZIPには、曲変更や効果音の情報が不足することがあります。未解析の場面で一時的に倍速音声に戻った場合も、プレイ中に追加解析を続けます。再生中の設定と両立しない更新は等速に戻すと反映されます。
+- 音声用のCPUは、曲と効果音の指示を受けるたびにその時点のバンク配置を復元します。DMCサンプルは固定の上位16 KiBから読みます。ループ・IRQを使用するDMCは対象外です。
+- VRC2c用のZIPには `MesenTurboAudio7` 形式を使用します。他のマッパーの既存ZIPはそのまま利用できます。
+
+## Linux版のビルドと回帰テスト
+
+リポジトリ直下で実行します。最後の行は手元のROMへのパスに変更してください。テストは新規の一時フォルダを使います。
+
+```sh
+make -f Makefile.libretro -j4 platform=unix HAVE_LTO=0 MESENFLAGS="-O1 -DLIBRETRO"
+g++ -std=c++17 -ILibretro Libretro/tests/goemon_audio.cpp -L. -l:mesen2_turbo_libretro.so -Wl,-rpath,'$ORIGIN' -o goemon_audio
+./goemon_audio /path/to/goemon.nes "$(mktemp -d)/goemon"
+```
+
+初回の自動解析、ZIPの再読込、文字速度選択時のカーソル音、戦闘ステートの復元、攻撃から勝利後までの音声出力を検査します。判定には入力の有無による音声データの差、無音の有無、等速音声の作動・中断ログを使います。
+
+## Windows版のビルドとテスト
 
 Windowsでは、Visual StudioのC++ v143 x64ビルドツールとWindows SDKがあれば、リポジトリ直下で次を実行できます。.NET SDKやMinGWは不要です。
 

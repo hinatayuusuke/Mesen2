@@ -27,6 +27,11 @@ enum class NesTurboAudioDriver : uint8_t
 	Analyzed,
 };
 
+enum class NesAudioMapper : uint8_t
+{
+	Linear = '0', Mmc1 = '1', Mmc3 = '4', Vrc2c = 'V'
+};
+
 struct NesTurboAudioProfile
 {
 	using PrgBanks = std::array<uint32_t, 4>;
@@ -63,12 +68,18 @@ struct NesTurboAudioProfile
 	bool ProtectLegacy = false;
 	bool EvidenceInvalid = false;
 	string FileHash = {};
-	bool Mmc3 = false;
+	NesAudioMapper Mapper = NesAudioMapper::Linear;
 
-	uint32_t PrgBankSize() const { return Mmc3 ? 0x2000 : 0x4000; }
-	size_t PrgBankCount() const { return Mmc3 ? 4 : 2; }
+	bool Uses8kBanks() const { return Mapper == NesAudioMapper::Mmc3 || Mapper == NesAudioMapper::Vrc2c; }
 
-	bool Banked() const { return Mmc3 || !Banks.empty() || Driver == NesTurboAudioDriver::DragonQuest4; }
+	uint32_t PrgBankSize() const { return Uses8kBanks() ? 0x2000 : 0x4000; }
+	size_t PrgBankCount() const { return Uses8kBanks() ? 4 : 2; }
+
+	bool Banked() const { return Mapper != NesAudioMapper::Linear || !Banks.empty() || Driver == NesTurboAudioDriver::DragonQuest4; }
+	// Unlike MMC1, VRC2c can replay the first sample even if the intro had
+	// no DMC writes. Keep DmcPrgBank as a record of actual sample verification.
+	bool HasDmcWindow() const { return DmcPrgBank || (Mapper == NesAudioMapper::Vrc2c && !Banks.empty()); }
+	uint32_t DmcWindowStart() const { return DmcPrgBank ? *DmcPrgBank : Banks.front()[2]; }
 	bool ReplaysCommands() const { return Driver != NesTurboAudioDriver::Recorded; }
 	bool Analyzed() const { return Driver == NesTurboAudioDriver::Analyzed; }
 

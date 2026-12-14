@@ -1,6 +1,8 @@
 #pragma once
 #include "pch.h"
 #include "NES/BaseMapper.h"
+#include "NES/NesConsole.h"
+#include "NES/NesMemoryManager.h"
 #include "NES/Mappers/Konami/VrcIrq.h"
 
 enum class VRCVariant
@@ -22,6 +24,46 @@ enum class VRCVariant
 
 class VRC2_4 : public BaseMapper
 {
+public:
+	struct AudioState
+	{
+		uint8_t Prg0, Prg1;
+	};
+
+	bool CanReplayAudio() const
+	{
+		// The RAM-less latch and VRC4 mode/IRQ registers need different snapshots.
+		return _variant == VRCVariant::VRC2c && !_useHeuristics &&
+			((_saveRamSize == 0x2000 && !_workRamSize) || (_workRamSize == 0x2000 && !_saveRamSize));
+	}
+
+	unique_ptr<VRC2_4> CreateAudioMapper(NesConsole* console) const
+	{
+		auto mapper = std::make_unique<VRC2_4>();
+		mapper->InitializeAudioCpuMemory(console, *this);
+		mapper->_variant = _variant;
+		mapper->RemoveRegisterRange(0, 0xFFFF, MemoryOperation::Read);
+		mapper->SetCpuMemoryMapping(0x6000, 0x7FFF, 0,
+			_saveRamSize ? PrgMemoryType::SaveRam : PrgMemoryType::WorkRam);
+		return mapper;
+	}
+
+	AudioState GetAudioState() const { return { _prgReg0, _prgReg1 }; }
+
+	void SetAudioState(const AudioState& state)
+	{
+		_prgReg0 = state.Prg0;
+		_prgReg1 = state.Prg1;
+		UpdatePrgMapping();
+	}
+
+	uint8_t* GetAudioWorkRam() const { return _saveRamSize ? _saveRam : _workRam; }
+
+	static bool IsAudioRegister(uint16_t address)
+	{
+		return (address & 0xF000) == 0x8000 || (address & 0xF000) == 0xA000;
+	}
+
 private:
 	unique_ptr<VrcIrq> _irq;
 	VRCVariant _variant = {};
@@ -137,6 +179,11 @@ protected:
 			SelectChrPage(i, page);
 		}
 
+		UpdatePrgMapping();
+	}
+
+	void UpdatePrgMapping()
+	{
 		if(_prgMode == 0) {
 			SelectPrgPage(0, _prgReg0);
 			SelectPrgPage(1, _prgReg1);
@@ -171,6 +218,14 @@ protected:
 			}
 		}
 
+		if(_console->IsAudioOnly()) {
+			// The isolated CPU has neither CHR memory nor a PPU.
+			if(IsAudioRegister(addr)) {
+				((addr & 0x2000) ? _prgReg1 : _prgReg0) = value & 0x1F;
+				UpdatePrgMapping();
+			}
+			return;
+		}
 		addr = TranslateAddress(addr) & 0xF00F;
 
 		if(addr >= 0x8000 && addr <= 0x8006) {

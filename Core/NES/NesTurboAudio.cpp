@@ -34,24 +34,63 @@ unique_ptr<NesTurboAudio> NesTurboAudio::Create(NesConsole& console, RomData& ro
 	return nullptr;
 }
 
-BaseMapper* NesTurboAudio::GetAudioMapper(NesConsole& console)
+namespace
 {
-	if(auto* mapper = dynamic_cast<MMC1*>(console.GetMapper())) {
-		return mapper->CanReplayAudio() ? mapper : nullptr;
+	// Only mappers admitted by GetAudioMapper reach the replay helpers.
+	template<typename F>
+	auto WithAudioMapper(BaseMapper& mapper, F fn)
+	{
+		if(auto* mmc1 = dynamic_cast<MMC1*>(&mapper)) return fn(*mmc1);
+		if(auto* mmc3 = dynamic_cast<MMC3*>(&mapper)) return fn(*mmc3);
+		return fn(dynamic_cast<VRC2_4&>(mapper));
 	}
-	auto* mapper = dynamic_cast<MMC3*>(console.GetMapper());
-	return mapper && mapper->CanReplayAudio() ? mapper : nullptr;
 }
 
-bool NesTurboAudio::IsMmc3(const BaseMapper* mapper)
+NesAudioMapper NesTurboAudio::MapperKind(const BaseMapper* mapper)
 {
-	return dynamic_cast<const MMC3*>(mapper) != nullptr;
+	if(dynamic_cast<const MMC1*>(mapper)) return NesAudioMapper::Mmc1;
+	if(dynamic_cast<const MMC3*>(mapper)) return NesAudioMapper::Mmc3;
+	if(dynamic_cast<const VRC2_4*>(mapper)) return NesAudioMapper::Vrc2c;
+	return NesAudioMapper::Linear;
+}
+
+BaseMapper* NesTurboAudio::GetAudioMapper(NesConsole& console)
+{
+	auto* mapper = console.GetMapper();
+	if(MapperKind(mapper) == NesAudioMapper::Linear) return nullptr;
+	return WithAudioMapper(*mapper, [](auto& m) { return m.CanReplayAudio(); }) ? mapper : nullptr;
+}
+
+bool NesTurboAudio::Uses8kBanks(const BaseMapper* mapper)
+{
+	auto kind = MapperKind(mapper);
+	return kind == NesAudioMapper::Mmc3 || kind == NesAudioMapper::Vrc2c;
+}
+
+bool NesTurboAudio::IsAudioRegister(const BaseMapper* mapper, uint16_t address)
+{
+	switch(MapperKind(mapper)) {
+		case NesAudioMapper::Mmc3: return MMC3::IsAudioRegister(address);
+		case NesAudioMapper::Vrc2c: return VRC2_4::IsAudioRegister(address);
+		default: return false;
+	}
+}
+
+bool NesTurboAudio::MapsDmcBank(BaseMapper* mapper, uint32_t offset)
+{
+	// DMC addresses refer to the upper 16 KiB. A VRC2c maps it in two
+	// fixed pages, independent of swaps in the music data window at $A000.
+	if(!mapper) return true;
+	auto lo = mapper->GetAbsoluteAddress(0xC000);
+	auto hi = mapper->GetAbsoluteAddress(0xE000);
+	return lo.Type == MemoryType::NesPrgRom && hi.Type == MemoryType::NesPrgRom &&
+		lo.Address == int32_t(offset) && hi.Address == int32_t(offset + 0x2000);
 }
 
 NesTurboAudioProfile::PrgBanks NesTurboAudio::GetPrgBanks(BaseMapper& mapper)
 {
 	NesTurboAudioProfile::PrgBanks banks = {};
-	unsigned size = IsMmc3(&mapper) ? 0x2000 : 0x4000;
+	unsigned size = Uses8kBanks(&mapper) ? 0x2000 : 0x4000;
 	for(unsigned i = 0; i < 0x8000 / size; i++) {
 		banks[i] = static_cast<uint32_t>(mapper.GetAbsoluteAddress(0x8000 + i * size).Address);
 	}
@@ -60,27 +99,17 @@ NesTurboAudioProfile::PrgBanks NesTurboAudio::GetPrgBanks(BaseMapper& mapper)
 
 NesTurboAudio::MapperState NesTurboAudio::GetMapperState(BaseMapper& mapper)
 {
-	if(auto* mmc3 = dynamic_cast<MMC3*>(&mapper)) {
-		return mmc3->GetAudioState();
-	}
-	return static_cast<MMC1&>(mapper).GetAudioState();
+	return WithAudioMapper(mapper, [](auto& m) -> MapperState { return m.GetAudioState(); });
 }
 
 void NesTurboAudio::SetMapperState(BaseMapper& mapper, const MapperState& state)
 {
-	if(auto* mmc3 = dynamic_cast<MMC3*>(&mapper)) {
-		mmc3->SetAudioState(std::get<MMC3::AudioState>(state));
-	} else {
-		static_cast<MMC1&>(mapper).SetAudioState(std::get<MMC1::AudioState>(state));
-	}
+	WithAudioMapper(mapper, [&](auto& m) { m.SetAudioState(std::get<decltype(m.GetAudioState())>(state)); });
 }
 
 uint8_t* NesTurboAudio::GetAudioWorkRam(BaseMapper* mapper)
 {
-	if(auto* mmc3 = dynamic_cast<MMC3*>(mapper)) {
-		return mmc3->GetAudioWorkRam();
-	}
-	return mapper ? static_cast<MMC1*>(mapper)->GetAudioWorkRam() : nullptr;
+	return mapper ? WithAudioMapper(*mapper, [](auto& m) { return m.GetAudioWorkRam(); }) : nullptr;
 }
 
 bool NesTurboAudio::CanAccessAudioRam(BaseMapper* mapper, uint16_t address, bool write)
@@ -98,8 +127,10 @@ bool NesTurboAudio::IsApuWrite(uint16_t address)
 
 bool NesTurboAudio::IsApuDummyRead(uint16_t address, MemoryOperationType operation)
 {
-	// Indexed stores may read a write-only APU address before writing it.
-	return operation == MemoryOperationType::DummyRead && address >= 0x4000 && address <= 0x4013;
+	// Indexed stores dummy-read a write-only APU address. A DMC halt can
+	// repeat that read, e.g. during a pulse update in a VRC2c battle.
+	return (operation == MemoryOperationType::DummyRead || operation == MemoryOperationType::DmaRead) &&
+		address >= 0x4000 && address <= 0x4013;
 }
 
 bool NesTurboAudio::IsDriverRam(uint16_t address, bool banked)
@@ -155,7 +186,7 @@ bool NesTurboAudio::LoadAudioState(const string& snapshot)
 			cpu->ClearIrqSource(IRQSource::DMC);
 		}
 	}
-	if(_profile.DmcPrgBank) {
+	if(_profile.HasDmcWindow()) {
 		_audioConsole->GetCpu()->SerializeAudioDmc(restored);
 	}
 	return true;
@@ -194,7 +225,7 @@ void NesTurboAudio::BeginFrame()
 		if(_invalidProgram) {
 			return;
 		}
-		if(_profile.DmcPrgBank) {
+		if(_profile.HasDmcWindow()) {
 			_frameSpeed = speed;
 			return;
 		}
@@ -235,9 +266,9 @@ void NesTurboAudio::DeferForDmc()
 
 void NesTurboAudio::FallBackForFrame(bool requestEvidence)
 {
-	Reset(!_profile.Mmc3);
+	Reset(!_profile.Uses8kBanks());
 	_recoverableFallback = requestEvidence;
-	_resumeAfterFallback = _profile.Mmc3;
+	_resumeAfterFallback = _profile.Uses8kBanks();
 }
 
 bool NesTurboAudio::StartAudio(bool forPlayback)
@@ -248,7 +279,8 @@ bool NesTurboAudio::StartAudio(bool forPlayback)
 	if(_profile.Banked()) {
 		mapper = GetAudioMapper(_console);
 		ConsoleMemoryInfo prg = emu->GetMemory(MemoryType::NesPrgRom);
-		if(!mapper || IsMmc3(mapper) != _profile.Mmc3 || !prg.Memory ||
+		if(!mapper || Uses8kBanks(mapper) != _profile.Uses8kBanks() ||
+			(_profile.Uses8kBanks() && MapperKind(mapper) != _profile.Mapper) || !prg.Memory ||
 			(!GetAudioWorkRam(mapper) && ((!_profile.Inputs.empty() && _profile.Inputs.back() >= 0x6000) ||
 				(!_profile.SharedRam.empty() && _profile.SharedRam.back() >= 0x6000))) ||
 			emu->GetCheatManager()->HasCheats<CpuType::Nes>() ||
@@ -266,21 +298,19 @@ bool NesTurboAudio::StartAudio(bool forPlayback)
 		}
 	}
 
-	if(forPlayback && !_profile.Smb && !_profile.DmcPrgBank && _console.GetApu()->GetState().Dmc.BytesRemaining != 0) {
+	if(forPlayback && !_profile.Smb && !_profile.HasDmcWindow() && _console.GetApu()->GetState().Dmc.BytesRemaining != 0) {
 		return false;
 	}
 	const auto dmc = _console.GetApu()->GetState().Dmc;
-	if(forPlayback && _profile.DmcPrgBank && (dmc.IrqEnabled || dmc.Loop ||
-		(mapper && GetPrgBanks(*mapper)[1] != *_profile.DmcPrgBank))) {
+	if(forPlayback && _profile.HasDmcWindow() && (dmc.IrqEnabled || dmc.Loop ||
+		!MapsDmcBank(mapper, _profile.DmcWindowStart()))) {
 		return false;
 	}
 	_audioConsole.reset(new NesConsole(emu, *this));
 	if(mapper) {
-		if(auto* mmc3 = dynamic_cast<MMC3*>(mapper)) {
-			_audioMapper = mmc3->CreateAudioMapper(_audioConsole.get());
-		} else {
-			_audioMapper = static_cast<MMC1*>(mapper)->CreateAudioMapper(_audioConsole.get());
-		}
+		_audioMapper = WithAudioMapper(*mapper, [&](auto& m) -> unique_ptr<BaseMapper> {
+			return m.CreateAudioMapper(_audioConsole.get());
+		});
 		SetMapperState(*_audioMapper, GetMapperState(*mapper));
 		if(uint8_t* cartRam = GetAudioWorkRam(mapper)) {
 			memcpy(GetAudioWorkRam(_audioMapper.get()), cartRam, NesTurboAudioRam::CartRamSize);
@@ -311,7 +341,7 @@ void NesTurboAudio::ObserveSourceInstruction(uint16_t address, uint8_t opcode)
 {
 	if(_profile.ReplaysCommands()) {
 		if(_frameSpeed != 0 && !_invalidProgram) {
-			if(_profile.Mmc3 && _insideDriverCall && opcode == 0x40 &&
+			if(_profile.Uses8kBanks() && _insideDriverCall && opcode == 0x40 &&
 				_console.GetCpu()->GetState().SP <= _driverStackPointer) {
 				// The isolated CPU cannot reproduce an interrupt inside this call.
 				// A later call can still start from an uninterrupted live state.
@@ -371,8 +401,8 @@ bool NesTurboAudio::QueueDriverEvent(const DriverEvent& event)
 		}
 	}
 	if(_driverEvents.size() >= 512) {
-		FallBackForFrame(_profile.Mmc3);
-		_invalidProgram = !_profile.Mmc3;
+		FallBackForFrame(_profile.Uses8kBanks());
+		_invalidProgram = !_profile.Uses8kBanks();
 		return false;
 	}
 	_driverEvents.push_back(event);
@@ -420,8 +450,12 @@ void NesTurboAudio::CaptureDriverCall(uint16_t address)
 		}
 		event.Mapper = GetMapperState(*mapper);
 		event.Banks = GetPrgBanks(*mapper);
-		if(_profile.Analyzed() && !std::binary_search(_profile.Banks.begin(), _profile.Banks.end(), event.Banks)) {
-			FallBackForFrame(_profile.Mmc3);
+		// VRC2c has two independent data windows, no PRG mode or IRQ register.
+		// IsDriverEntry checks the physical code address. Let a newly selected
+		// data page follow it, then verify the full mapping on the isolated CPU.
+		if(_profile.Analyzed() && _profile.Mapper != NesAudioMapper::Vrc2c &&
+			!std::binary_search(_profile.Banks.begin(), _profile.Banks.end(), event.Banks)) {
+			FallBackForFrame(_profile.Uses8kBanks());
 			return;
 		}
 	}
@@ -531,7 +565,7 @@ void NesTurboAudio::ObserveSourceWrite(uint16_t address, uint8_t value)
 	if(_profile.Smb || _invalidProgram) {
 		return;
 	}
-	if(!_profile.DmcPrgBank && address == 0x4015 && (value & 0x10) && (_frameSpeed || _dmc.FallingBack)) {
+	if(!_profile.HasDmcWindow() && address == 0x4015 && (value & 0x10) && (_frameSpeed || _dmc.FallingBack)) {
 		if(_profile.Analyzed()) {
 			DeferForDmc();
 		} else {
@@ -550,7 +584,7 @@ void NesTurboAudio::ObserveSourceWrite(uint16_t address, uint8_t value)
 		// An intro-only recording can lack later requests (e.g. FFIII's name
 		// entry sound). Forward an external write if the running driver polled
 		// that byte before writing it. Leave per-call inputs to CaptureDriverCall.
-		bool polled = _profile.Mmc3 && address >= 0x6000 && _polledCartRam[address - 0x6000] &&
+		bool polled = _profile.Uses8kBanks() && address >= 0x6000 && _polledCartRam[address - 0x6000] &&
 			!std::binary_search(_profile.Inputs.begin(), _profile.Inputs.end(), address);
 		if(polled || std::binary_search(_profile.SharedRam.begin(), _profile.SharedRam.end(), address)) {
 			QueueDriverEvent({ address, value });
@@ -565,10 +599,10 @@ void NesTurboAudio::ObserveSourceWrite(uint16_t address, uint8_t value)
 			if(_profile.Analyzed() && (_sourceInstruction < 0x8000 ||
 				!std::binary_search(_profile.DirectWrites.begin(), _profile.DirectWrites.end(),
 					NesTurboAudioProfile::Routine{ address, static_cast<uint32_t>(_console.GetMapper()->GetAbsoluteAddress(_sourceInstruction).Address) }))) {
-				FallBackForFrame(_profile.Mmc3);
+				FallBackForFrame(_profile.Uses8kBanks());
 				// With DMC replay enabled, request new evidence before resuming.
 				// Retrying the same unsupported write every frame clears the device.
-				_invalidProgram = _profile.DmcPrgBank.has_value();
+				_invalidProgram = _profile.DmcPrgBank.has_value() && !_profile.Uses8kBanks();
 			} else {
 				QueueDriverEvent({ address, value });
 			}
@@ -663,8 +697,8 @@ bool NesTurboAudio::RunSoundRoutine()
 
 bool NesTurboAudio::RenderDriverFrame(bool playAudio)
 {
-	const bool mmc3Playback = _profile.Mmc3 && playAudio;
-	const bool repeatUpdate = mmc3Playback && _driverEvents.empty() && _lastPeriodicUpdate &&
+	const bool bankedPlayback = _profile.Uses8kBanks() && playAudio;
+	const bool repeatUpdate = bankedPlayback && _driverEvents.empty() && _lastPeriodicUpdate &&
 		_regularDriverFrames >= MinRegularDriverFrames && _repeatedDriverFrames < MaxRepeatedDriverFrames;
 	if(repeatUpdate) {
 		// A short gap in the game's calls can straddle several video frames.
@@ -680,7 +714,7 @@ bool NesTurboAudio::RenderDriverFrame(bool playAudio)
 		return event.Periodic && !event.Stop.first;
 	});
 	const DriverEvent* lastUpdate = update == _driverEvents.rend() ? nullptr : &*update;
-	if(mmc3Playback && !lastUpdate) {
+	if(bankedPlayback && !lastUpdate) {
 		FallBackForFrame(false);
 		return true;
 	}
@@ -699,12 +733,12 @@ bool NesTurboAudio::RenderDriverFrame(bool playAudio)
 		uint32_t remaining = 29780 - static_cast<uint32_t>(cpu->GetCycleCount() - startCycle);
 		// At a scene change the driver can consume several queued effects in
 		// one render, including DMA stalls. Keep it within the audio frame.
-		uint32_t budget = _profile.DmcPrgBank ? remaining : MaxRoutineCycles;
+		uint32_t budget = _profile.HasDmcWindow() ? remaining : MaxRoutineCycles;
 		if(!ExecuteDriverEvent(event, budget) || _unsupportedAccess || cpu->GetCycleCount() - startCycle > 29780) {
 			return false;
 		}
 	}
-	if(mmc3Playback && !repeatUpdate) {
+	if(bankedPlayback && !repeatUpdate) {
 		_repeatedDriverFrames = 0;
 		if(!_profile.OutputBlock && _profile.Inputs.empty() &&
 			std::all_of(_driverEvents.begin(), _driverEvents.end(), [](const DriverEvent& event) { return event.Periodic; })) {
@@ -725,7 +759,7 @@ bool NesTurboAudio::RenderDriverFrame(bool playAudio)
 		_audioConsole->GetSoundMixer()->DiscardBufferedAudio();
 		return true;
 	}
-	if(mmc3Playback) {
+	if(bankedPlayback) {
 		const bool lostSound = _console.GetSoundMixer()->HasAudibleSamples() && !_audioConsole->GetSoundMixer()->HasAudibleSamples();
 		_silentDriverFrames = lostSound ? _silentDriverFrames + 1 : 0;
 		// At different tempos a musical rest need not line up with the game's
@@ -792,7 +826,7 @@ bool NesTurboAudio::ExecuteDriverCall(uint16_t entry, const NesCpuState& sourceC
 	NesCpu* cpu = _audioConsole->GetCpu();
 	NesCpuState& state = cpu->GetState();
 	_callTarget = entry;
-	if(_profile.Mmc3) {
+	if(_profile.Uses8kBanks()) {
 		_writtenCartRam.reset();
 	}
 	state.PC = stop.first ? entry : CallStubAddress;
@@ -837,7 +871,7 @@ void NesTurboAudio::FinishAudioFrame(uint32_t usedCycles)
 void NesTurboAudio::RunAudioIdle(uint32_t cycles)
 {
 	auto* cpu = _audioConsole->GetCpu();
-	if(_profile.DmcPrgBank) {
+	if(_profile.HasDmcWindow()) {
 		cpu->RunAudioIdleCycles(cycles);
 	} else {
 		cpu->RunIdleCycles(cycles);
@@ -873,8 +907,8 @@ void NesTurboAudio::EndFrame()
 		if(!RenderDriverFrame()) {
 			// A combination of requests can exceed the isolated frame budget
 			// even when each routine was verified at its original timing.
-			FallBackForFrame(_profile.Mmc3);
-			_invalidProgram = !_profile.Mmc3;
+			FallBackForFrame(_profile.Uses8kBanks());
+			_invalidProgram = !_profile.Uses8kBanks();
 		}
 		return;
 	}
@@ -950,7 +984,7 @@ uint8_t NesTurboAudio::ReadRam(uint16_t address)
 
 void NesTurboAudio::WriteRam(uint16_t address, uint8_t value)
 {
-	if(_audioMapper && (!_profile.Mmc3 || address < 0x8000 || MMC3::IsAudioRegister(address))) {
+	if(_audioMapper && (!_profile.Uses8kBanks() || address < 0x8000 || IsAudioRegister(_audioMapper.get(), address))) {
 		_audioMapper->WriteRam(address, value);
 	}
 }
@@ -964,7 +998,7 @@ void NesTurboAudio::OnRead(uint16_t address, uint8_t value, MemoryOperationType 
 		return;
 	}
 	if(_audioMapper && address >= 0x6000) {
-		if(_profile.Mmc3 && address < 0x8000 && operation == MemoryOperationType::Read &&
+		if(_profile.Uses8kBanks() && address < 0x8000 && operation == MemoryOperationType::Read &&
 			!_writtenCartRam[address - 0x6000]) {
 			_polledCartRam.set(address - 0x6000);
 		}
@@ -984,12 +1018,12 @@ void NesTurboAudio::OnWrite(uint16_t address, uint8_t value)
 		return;
 	}
 	if(_audioMapper && address >= 0x6000) {
-		if(_profile.Mmc3) {
+		if(_profile.Uses8kBanks()) {
 			if(address < 0x8000) {
 				_writtenCartRam.set(address - 0x6000);
 			}
-			_unsupportedAccess |= address >= 0x8000 && !MMC3::IsAudioRegister(address);
-			if(_timedApuAccesses && address >= 0x8000 && MMC3::IsAudioRegister(address)) {
+			_unsupportedAccess |= address >= 0x8000 && !IsAudioRegister(_audioMapper.get(), address);
+			if(_timedApuAccesses && address >= 0x8000 && IsAudioRegister(_audioMapper.get(), address)) {
 				_timedApuAccesses->push_back({ static_cast<uint16_t>(_audioConsole->GetMasterClock() - _verificationStart), address, value });
 			}
 		} else {
@@ -997,8 +1031,8 @@ void NesTurboAudio::OnWrite(uint16_t address, uint8_t value)
 		}
 		return;
 	}
-	if(!IsApuWrite(address) || (!_profile.DmcPrgBank && address == 0x4015 && (value & 0x10)) ||
-		(_profile.DmcPrgBank && address == 0x4010 && (value & 0xC0))) {
+	if(!IsApuWrite(address) || (!_profile.HasDmcWindow() && address == 0x4015 && (value & 0x10)) ||
+		(_profile.HasDmcWindow() && address == 0x4010 && (value & 0xC0))) {
 		_unsupportedAccess = true;
 		return;
 	}
@@ -1009,15 +1043,15 @@ void NesTurboAudio::OnWrite(uint16_t address, uint8_t value)
 
 void NesTurboAudio::OnDmcRead(uint16_t address, uint8_t value)
 {
-	if(!_profile.DmcPrgBank) {
+	if(!_profile.HasDmcWindow()) {
 		return;
 	}
-	if(address < 0xC000 || (_audioMapper && GetPrgBanks(*_audioMapper)[1] != *_profile.DmcPrgBank)) {
+	if(address < 0xC000 || !MapsDmcBank(_audioMapper.get(), _profile.DmcWindowStart())) {
 		_unsupportedAccess = true;
 		return;
 	}
 	++_dmcBytesPlayed;
 	if(_dmcReads) {
-		_dmcReads->push_back({ *_profile.DmcPrgBank + (address & 0x3FFFu), value });
+		_dmcReads->push_back({ _profile.DmcWindowStart() + (address & 0x3FFFu), value });
 	}
 }

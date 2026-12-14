@@ -2,6 +2,7 @@
 #include <array>
 #include <bitset>
 #include "NES/Mappers/Nintendo/MMC1.h"
+#include "NES/Mappers/Konami/VRC2_4.h"
 #include "NES/Mappers/Nintendo/MMC3.h"
 #include "NES/NesMemoryManager.h"
 #include "NES/NesTurboAudioProfile.h"
@@ -34,8 +35,8 @@ public:
 	static bool IsApuDummyRead(uint16_t address, MemoryOperationType operation);
 	static BaseMapper* GetAudioMapper(NesConsole& console);
 	static NesTurboAudioProfile::PrgBanks GetPrgBanks(BaseMapper& mapper);
-	bool IsActive() const { return _profile.Mmc3 ? _audioStarted : _audioConsole != nullptr; }
-	bool TracksSharedRam() const { return _profile.Analyzed() && (!_profile.SharedRam.empty() || (_profile.Mmc3 && _audioConsole)); }
+	bool IsActive() const { return _profile.Uses8kBanks() ? _audioStarted : _audioConsole != nullptr; }
+	bool TracksSharedRam() const { return _profile.Analyzed() && (!_profile.SharedRam.empty() || (_profile.Uses8kBanks() && _audioConsole)); }
 	void BeginFrame();
 	void ObserveSourceInstruction(uint16_t address, uint8_t opcode);
 	void ObserveSourceWrite(uint16_t address, uint8_t value);
@@ -46,7 +47,7 @@ private:
 	friend class NesConsole;
 	friend class NesTurboAudioAnalysis;
 	friend class NesTurboAudioAuto;
-	using MapperState = std::variant<MMC1::AudioState, MMC3::AudioState>;
+	using MapperState = std::variant<MMC1::AudioState, MMC3::AudioState, VRC2_4::AudioState>;
 	static constexpr uint32_t ProgramSize = 0x8000;
 	static constexpr uint32_t MaxRoutineCycles = 10000;
 	static constexpr uint8_t DmcQuietFrames = 4;
@@ -107,7 +108,10 @@ private:
 	static MapperState GetMapperState(BaseMapper& mapper);
 	static void SetMapperState(BaseMapper& mapper, const MapperState& state);
 	static uint8_t* GetAudioWorkRam(BaseMapper* mapper);
-	static bool IsMmc3(const BaseMapper* mapper);
+	static NesAudioMapper MapperKind(const BaseMapper* mapper);
+	static bool Uses8kBanks(const BaseMapper* mapper);
+	static bool IsAudioRegister(const BaseMapper* mapper, uint16_t address);
+	static bool MapsDmcBank(BaseMapper* mapper, uint32_t offset);
 	static bool CanAccessAudioRam(BaseMapper* mapper, uint16_t address, bool write);
 	static void CopyDriverRam(NesConsole& console, BaseMapper* mapper, std::array<uint8_t, NesTurboAudioRam::RamSize>& ram);
 
