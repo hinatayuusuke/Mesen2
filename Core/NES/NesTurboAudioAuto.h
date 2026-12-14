@@ -79,19 +79,12 @@ private:
 	struct Job
 	{
 		std::atomic_bool Cancelled{false};
-		std::mutex StateLock;
-		bool Verified = false;
+		std::mutex PublishMutex;
 
-		bool MarkVerified()
+		bool Pause()
 		{
-			std::lock_guard<std::mutex> lock(StateLock);
-			return Verified = !Cancelled.load();
-		}
-
-		bool PauseBeforeVerification()
-		{
-			std::lock_guard<std::mutex> lock(StateLock);
-			return !Verified && !Cancelled.exchange(true);
+			std::lock_guard<std::mutex> lock(PublishMutex);
+			return !Cancelled.exchange(true);
 		}
 	};
 

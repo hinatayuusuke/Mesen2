@@ -503,8 +503,14 @@ string NesTurboAudioStorage::Save(const string& profile, const vector<string>& e
 	auto path = _folder / (_imageHash + ".zip");
 	bool migrate = !_archive && !_generation.empty();
 	_archive.reset();
-	if(!Publish(temporary.Path, path)) {
-		return {};
+	{
+		// Serialize only the final rename with turning analysis off. Building
+		// and validating the archive never blocks the frontend on this lock.
+		std::unique_lock<std::mutex> publish;
+		if(options.PublishMutex) publish = std::unique_lock<std::mutex>(*options.PublishMutex);
+		if(cancelled() || !Publish(temporary.Path, path)) {
+			return {};
+		}
 	}
 	const bool durable = SyncDirectory(_folder);
 	if(migrate && durable) {

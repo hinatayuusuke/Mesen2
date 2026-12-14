@@ -62,6 +62,7 @@ private:
 
 	bool _nextFrameOverclockDisabled = false;
 	bool _audioOnly = false;
+	bool _turboAudioPlayback = true;
 	unique_ptr<NesTurboAudioAuto> _turboAudioAuto;
 	uint64_t* _audioReplayHash = nullptr;
 
@@ -96,6 +97,7 @@ public:
 	void ProcessCpuClock();
 	bool IsAudioOnly() const { return _audioOnly; }
 	bool UsesNesTurboAudio() const;
+	void SetTurboAudioPlayback(bool enabled);
 	void ObserveTurboAudioInstruction(uint16_t address, uint8_t opcode);
 	bool HasTurboAudioProfile() const { return _turboAudio != nullptr; }
 	bool TracksTurboAudioRam() const;

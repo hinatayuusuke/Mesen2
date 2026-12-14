@@ -20,6 +20,8 @@ class NesTurbo
 
 public:
 	bool Enabled = true;
+	bool NormalSpeedAudio = true;
+	bool Exclusive = false;
 	unsigned Multiplier = 200;
 	unsigned Button = RETRO_DEVICE_ID_JOYPAD_R3;
 	unsigned Speed() const { return _speed; }

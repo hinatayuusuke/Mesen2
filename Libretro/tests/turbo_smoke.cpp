@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-static std::string folder, speed = "250", button = "X";
+static std::string folder, speed = "250", button = "A";
 static const char* aspect = nullptr;
 static const char* crop = "None";
 static bool aspectRegistered, aspectVisible;
@@ -20,6 +20,8 @@ static unsigned geometryUpdates, videoWidth, videoHeight;
 static bool enabled = true, dirty = false, masks = false;
 static unsigned pad, polls, videos, samples;
 static int toggle = -1;
+static bool aVisible, exclusive;
+static unsigned registeredOptions;
 
 static bool environment(unsigned cmd, void* data)
 {
@@ -38,6 +40,15 @@ static bool environment(unsigned cmd, void* data)
 		case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2: {
 			auto options = static_cast<retro_core_options_v2*>(data);
 			for(auto d = options->definitions; d->key; ++d) {
+				auto verifyOption = [&](unsigned bit, const char* category, const char* initial) {
+					assert(!std::strcmp(d->category_key, category));
+					assert(!std::strcmp(d->default_value, initial));
+					assert(d->values[1].value && !d->values[2].value);
+					registeredOptions |= bit;
+				};
+				if(!std::strcmp(d->key, "mesen2_turbo_auto_analysis")) verifyOption(1, "audio", "enabled");
+				if(!std::strcmp(d->key, "mesen2_turbo_normal_speed_audio")) verifyOption(2, "audio", "enabled");
+				if(!std::strcmp(d->key, "mesen2_turbo_toggle_exclusive")) verifyOption(4, "input", "disabled");
 				if(!std::strcmp(d->key, "mesen_aspect_ratio")) {
 					assert(!std::strcmp(d->category_key, "video"));
 					assert(!std::strcmp(d->default_value, "auto"));
@@ -61,7 +72,9 @@ static bool environment(unsigned cmd, void* data)
 		case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: return true;
 		case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
 			toggle = -1;
+			aVisible = false;
 			for(auto p = static_cast<retro_input_descriptor*>(data); p->description; p++) {
+				if(!p->port && p->id == RETRO_DEVICE_ID_JOYPAD_A && !std::strcmp(p->description, "A")) aVisible = true;
 				if(std::strcmp(p->description, "NES Turbo Toggle") == 0) {
 					assert(p->port == 0 && toggle == -1);
 					toggle = p->id;
@@ -76,6 +89,7 @@ static bool environment(unsigned cmd, void* data)
 			auto v = static_cast<retro_variable*>(data);
 			std::string key(v->key);
 			if(key == "mesen2_turbo_enabled") v->value = enabled ? "enabled" : "disabled";
+			else if(key == "mesen2_turbo_toggle_exclusive") v->value = exclusive ? "enabled" : "disabled";
 			else if(key == "mesen2_turbo_button") v->value = button.c_str();
 			else if(key == "mesen2_turbo_multiplier") v->value = speed.c_str();
 			else if(key == "mesen_audio_sample_rate") v->value = "48000";
@@ -118,9 +132,13 @@ int main(int argc, char**)
 	auto path = file.u8string();
 	std::vector<uint8_t> rom(16 + 16384 + 8192);
 	const uint8_t header[] = { 'N', 'E', 'S', 0x1A, 1, 1 };
-	// SEI / LDA #$80 / STA $2000 / JMP $8006. NMI increments the counter.
-	const uint8_t code[] = { 0x78,0xa9,0x80,0x8d,0x00,0x20,0x4c,0x06,0x80,0xe6,0x00,0x40 };
-	const uint8_t vectors[] = { 9,0x80,0,0x80,11,0x80 };
+	// NMI counts frames at $00, strobes $4016 and stores the NES A button at $01.
+	const uint8_t code[] = {
+		0x78,0xa9,0x80,0x8d,0x00,0x20,0x4c,0x06,0x80,
+		0xe6,0x00,0xa9,0x01,0x8d,0x16,0x40,0xa9,0x00,0x8d,0x16,0x40,
+		0xad,0x16,0x40,0x29,0x01,0x85,0x01,0x40
+	};
+	const uint8_t vectors[] = { 9,0x80,0,0x80,28,0x80 };
 	std::copy(std::begin(header), std::end(header), rom.begin());
 	std::copy(std::begin(code), std::end(code), rom.begin()+16);
 	std::copy(std::begin(vectors), std::end(vectors), rom.begin()+16+16384-6);
@@ -140,7 +158,7 @@ int main(int argc, char**)
 	assert(av.geometry.base_width == 256 && av.geometry.base_height == 240);
 	assert(av.geometry.aspect_ratio == 1.306f);
 	auto ram = static_cast<uint8_t*>(retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM));
-	assert(ram && toggle == RETRO_DEVICE_ID_JOYPAD_X);
+	assert(ram && registeredOptions == 7 && aVisible && toggle == -1);
 	for(int i = 0; i < 12; i++) retro_run();
 	auto check = [&](unsigned buttons, unsigned frames) {
 		pad = buttons;
@@ -152,7 +170,13 @@ int main(int argc, char**)
 		assert(std::abs(samples - 20 * av.timing.sample_rate / av.timing.fps) < 5);
 	};
 	check(0, 20);
-	check(1u << toggle, 50);
+	constexpr unsigned a = 1u << RETRO_DEVICE_ID_JOYPAD_A;
+	check(a, 50);
+	assert(ram[1] == 1);
+	// Changing exclusivity while held must not trigger a second toggle.
+	exclusive = dirty = true;
+	check(a, 50);
+	assert(!aVisible && toggle == RETRO_DEVICE_ID_JOYPAD_A && ram[1] == 0);
 	check(0, 50);
 	auto checkAspect = [&](const char* mode, const char* edges, unsigned height, float ratio) {
 		aspect = mode;
@@ -178,7 +202,7 @@ int main(int argc, char**)
 	button = "R3";
 	dirty = true;
 	check(0, 20);
-	assert(toggle == RETRO_DEVICE_ID_JOYPAD_R3);
+	assert(toggle == RETRO_DEVICE_ID_JOYPAD_R3 && aVisible);
 	check(1u << RETRO_DEVICE_ID_JOYPAD_X, 20);
 	check(1u << toggle, 80);
 	std::vector<uint8_t> state(retro_serialize_size());
@@ -187,11 +211,13 @@ int main(int argc, char**)
 	check(0, 80);
 	assert(retro_unserialize(state.data(), state.size()));
 	assert(ram[0] == saved);
+	button = "A";
 	enabled = false;
 	dirty = true;
 	check(0, 20);
-	assert(toggle == -1);
-	check(1u << RETRO_DEVICE_ID_JOYPAD_R3, 20);
+	assert(toggle == -1 && aVisible);
+	check(a, 20);
+	assert(ram[1] == 1);
 	retro_reset();
 	retro_unload_game();
 	aspect = "pixel_perfect";
@@ -202,5 +228,5 @@ int main(int argc, char**)
 	assert(std::abs(av.geometry.aspect_ratio - 256.0f / 224) < 1e-6f);
 	retro_unload_game();
 	retro_deinit();
-	std::puts("PASS: speed, toggle, remapping, audio, video, aspect ratio, input, state, reset and shutdown");
+	std::puts("PASS: speed, toggle, shared/exclusive input, remapping, audio, video, aspect ratio, input, state, reset and shutdown");
 }

@@ -119,7 +119,7 @@ public:
     }
 
 	// The NES polls its controllers on a scanline in each internal frame.
-	// Sample the frontend once and reserve just the selected toggle button.
+	// Sample once, then mask the toggle only when exclusive mode is enabled.
 	bool BeginNesFrame(unsigned button, bool reserve)
 	{
 		RefreshState();

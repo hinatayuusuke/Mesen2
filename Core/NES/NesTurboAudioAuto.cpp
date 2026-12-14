@@ -167,8 +167,9 @@ void NesTurboAudioAuto::Interrupt()
 
 void NesTurboAudioAuto::Suspend()
 {
-	// An already verified job may finish writing its archive after the toggle.
-	if(!CollectWorker(true) && _job->PauseBeforeVerification()) {
+	// Cancel even a verified job if its archive has not been published yet.
+	// Resume from its recorded window when analysis is enabled again.
+	if(!CollectWorker(true) && _job->Pause()) {
 		_suspendedWindow = _activeWindow;
 	}
 	if(_eventFrame && !_queued) {
@@ -635,7 +636,7 @@ NesTurboAudioAuto::Result NesTurboAudioAuto::Analyze(VirtualFile rom, shared_ptr
 					return false;
 				}
 			}
-			return job->MarkVerified();
+			return !cancelled.load();
 		};
 		unique_ptr<NesTurboAudioEvidence> evidence;
 		result.Status = analysis.Finish(result.Profile, previous ? &*previous : nullptr, verifyPlayback, evidence);
@@ -648,7 +649,7 @@ NesTurboAudioAuto::Result NesTurboAudioAuto::Analyze(VirtualFile rom, shared_ptr
 					coverage.insert(key);
 				}
 			}
-			if(!result.Profile.Save(console._turboAudioImageHash, { &result.PreviousHash, evidence.get(), &coverage, &cancelled })) {
+			if(!result.Profile.Save(console._turboAudioImageHash, { &result.PreviousHash, evidence.get(), &coverage, &cancelled, &job->PublishMutex })) {
 				result.Status = TurboAudioResult::SaveFailed;
 			}
 			result.Coverage = std::move(coverage);

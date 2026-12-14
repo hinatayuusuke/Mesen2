@@ -256,6 +256,9 @@ static bool _compensated = false;
 static constexpr const char* TurboEnabled = "mesen2_turbo_enabled";
 static constexpr const char* TurboMultiplier = "mesen2_turbo_multiplier";
 static constexpr const char* TurboButton = "mesen2_turbo_button";
+static constexpr const char* TurboExclusive = "mesen2_turbo_toggle_exclusive";
+static constexpr const char* TurboAnalysis = "mesen2_turbo_auto_analysis";
+static constexpr const char* TurboNormalAudio = "mesen2_turbo_normal_speed_audio";
 // Indices are RETRO_DEVICE_ID_JOYPAD_*.
 static constexpr const char* TurboButtons[] = {
 	"B", "Y", "Select", "Start", "Up", "Down", "Left", "Right",
@@ -523,6 +526,7 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 
 		if(consoleType == ConsoleType::Nes) {
 			return matches(TurboEnabled) || matches(TurboMultiplier) || matches(TurboButton) ||
+				matches(TurboExclusive) || matches(TurboAnalysis) || matches(TurboNormalAudio) ||
 				matches(MesenRegion) || matches(MesenRamState) || matches(MesenOverclock) || matches(MesenOverclockType) ||
 				matches(MesenFdsAutoSelectDisk) || matches(MesenFdsFastForwardLoad) || matches(MesenAllowInvalidInput) ||
 				matches(MesenRandomizeMapperPowerOnState) || matches(MesenRandomizeCpuPpuAlignment) || matches(MesenPalette) ||
@@ -593,7 +597,7 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 		}
 
 		static const char* keys[] = {
-			TurboEnabled, TurboMultiplier, TurboButton,
+			TurboEnabled, TurboMultiplier, TurboButton, TurboExclusive, TurboAnalysis, TurboNormalAudio,
 			MesenRegion, MesenRamState, MesenSortSavesBySystem, MesenOverclock, MesenOverclockType,
 			MesenFdsAutoSelectDisk, MesenFdsFastForwardLoad,
 			MesenAllowInvalidInput, MesenRandomizeMapperPowerOnState, MesenRandomizeCpuPpuAlignment,
@@ -763,11 +767,20 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 		// Core Options v2: Definitions
 		static const retro_core_option_v2_definition option_defs[] = {
 			// System category
-			{ TurboEnabled, "System - NES Turbo", "NES Turbo", "Enable the speed toggle and automatic audio analysis. Starts at normal speed. Disable to restore the original button.", NULL, "system",
+			{ TurboEnabled, "System - NES Turbo", "NES Turbo", "Enable the speed toggle and the selected NES Turbo audio features. Disable to return to normal speed and release the toggle button.", NULL, "system",
 				{{ "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL }}, "enabled" },
-			{ TurboMultiplier, "System - NES Turbo Speed", "NES Turbo Speed", "Game speed while the toggle is active. Supported music drivers play at normal speed.", NULL, "system",
+			{ TurboMultiplier, "System - NES Turbo Speed", "NES Turbo Speed", "Game speed while the toggle is active.", NULL, "system",
 				{{ "100", "1x" }, { "150", "1.5x" }, { "200", "2x" }, { "250", "2.5x" }, { "300", "3x" }, { "400", "4x" }, { NULL, NULL }}, "200" },
-			{ TurboButton, "Input - NES Turbo Toggle", "NES Turbo Toggle", "Reserve one Port 1 RetroPad button for the toggle. Remap the physical button under Controls.", NULL, "input",
+			{ TurboAnalysis, "Audio - Audio Auto Analysis", "Audio Auto Analysis",
+				"Automatically analyze supported NES games and save or extend verified profiles. Turn off to keep saved profiles unchanged.", NULL, "audio",
+				{{ "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL }}, "enabled" },
+			{ TurboNormalAudio, "Audio - Normal Speed Audio", "Normal Speed Audio",
+				"Use built-in and saved profiles to keep audio at normal speed during NES Turbo. Turn off to speed up audio with the game.", NULL, "audio",
+				{{ "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL }}, "enabled" },
+			{ TurboExclusive, "Input - NES Turbo Toggle Exclusive", "NES Turbo Toggle Exclusive",
+				"Off keeps the button's original action, including FDS disk controls. On reserves it for speed changes.", NULL, "input",
+				{{ "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL }}, "disabled" },
+			{ TurboButton, "Input - NES Turbo Toggle", "NES Turbo Toggle", "Select the Port 1 RetroPad button that toggles game speed. Remap the physical button under Controls.", NULL, "input",
 				{{ "R3", NULL }, { "L3", NULL }, { "R2", NULL }, { "L2", NULL }, { "R", NULL }, { "L", NULL },
 				 { "X", NULL }, { "Y", NULL }, { "A", NULL }, { "B", NULL }, { "Select", NULL }, { "Start", NULL },
 				 { "Up", NULL }, { "Down", NULL }, { "Left", NULL }, { "Right", NULL }, { NULL, NULL }}, "R3" },
@@ -1360,7 +1373,16 @@ void libretro_probe_inputs(const char* tag)
 				if(std::strcmp(var.value, TurboButtons[i]) == 0) _turbo.Button = i;
 			}
 		}
-		_emu->SetNesAutoAudio(_turbo.Enabled);
+		_turbo.Exclusive = readVariable(TurboExclusive, var) && std::strcmp(var.value, "enabled") == 0;
+		const bool analyze = !readVariable(TurboAnalysis, var) || std::strcmp(var.value, "disabled") != 0;
+		_emu->SetNesAutoAudio(_turbo.Enabled && analyze);
+
+		const bool playback = _turbo.Enabled && (!readVariable(TurboNormalAudio, var) || std::strcmp(var.value, "disabled") != 0);
+		if(playback != _turbo.NormalSpeedAudio) {
+			_turbo.NormalSpeedAudio = playback;
+			_turbo.ClearAudio();
+			_compensated = false;
+		}
 
 		NesConfig nesCfg = _emu->GetSettings()->GetNesConfig();
 		SnesConfig snesCfg = _emu->GetSettings()->GetSnesConfig();
@@ -1994,7 +2016,8 @@ void libretro_probe_inputs(const char* tag)
 		if(_emu && _emu->GetConsole()) {
 			auto consoleIf = _emu->GetConsole();
 			if(consoleIf->GetConsoleType() == ConsoleType::Nes && _keyManager) {
-				bool down = _keyManager->BeginNesFrame(_turbo.Button, _turbo.Enabled);
+				static_cast<NesConsole*>(consoleIf.get())->SetTurboAudioPlayback(_turbo.NormalSpeedAudio);
+				bool down = _keyManager->BeginNesFrame(_turbo.Button, _turbo.Enabled && _turbo.Exclusive);
 				unsigned oldSpeed = _turbo.Speed();
 				unsigned frames = _turbo.Advance(down, _audioSampleRate);
 				_emu->GetSettings()->GetEmulationConfig().EmulationSpeed = _turbo.Speed();
@@ -2402,10 +2425,15 @@ void libretro_probe_inputs(const char* tag)
 		}
 
 		if(consoleType == ConsoleType::Nes && _turbo.Enabled) {
-			desc.erase(std::remove_if(desc.begin(), desc.end(), [](const retro_input_descriptor& d) {
+			auto button = std::find_if(desc.begin(), desc.end(), [](const retro_input_descriptor& d) {
 				return d.port == 0 && d.id == _turbo.Button;
-			}), desc.end());
-			addDesc(0, _turbo.Button, "NES Turbo Toggle");
+			});
+			// Shared buttons keep their existing RetroArch remap labels.
+			if(button == desc.end()) {
+				addDesc(0, _turbo.Button, "NES Turbo Toggle");
+			} else if(_turbo.Exclusive) {
+				button->description = "NES Turbo Toggle";
+			}
 		}
 
 		retro_input_descriptor end = { 0 };

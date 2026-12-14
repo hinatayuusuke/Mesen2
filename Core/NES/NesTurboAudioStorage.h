@@ -2,6 +2,7 @@
 #include "pch.h"
 #include <atomic>
 #include <filesystem>
+#include <mutex>
 #include <set>
 
 struct NesTurboAudioEvidence
@@ -22,6 +23,7 @@ struct NesTurboAudioSaveOptions
 	const NesTurboAudioEvidence* Evidence = nullptr;
 	const std::set<uint64_t>* Coverage = nullptr;
 	const std::atomic_bool* Cancelled = nullptr;
+	std::mutex* PublishMutex = nullptr;
 };
 
 class NesTurboAudioStorage

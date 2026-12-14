@@ -93,6 +93,16 @@ void NesConsole::ProcessCpuClock()
 	}
 }
 
+void NesConsole::SetTurboAudioPlayback(bool enabled)
+{
+	// Keep the profile available to the analyzer. Its verification runs in
+	// a separate console that always has playback enabled.
+	if(_turboAudioPlayback && !enabled && _turboAudio) {
+		_turboAudio->Reset();
+	}
+	_turboAudioPlayback = enabled;
+}
+
 bool NesConsole::UsesNesTurboAudio() const
 {
 	return _turboAudio && _turboAudio->IsActive();
@@ -103,7 +113,9 @@ void NesConsole::ObserveTurboAudioInstruction(uint16_t address, uint8_t opcode)
 	if(_turboAudioAuto && (_turboAudio->_profile.Uses8kBanks() || !_turboAudio->_profile.Commands.empty())) {
 		_turboAudioAuto->ObserveInstruction(address);
 	}
-	_turboAudio->ObserveSourceInstruction(address, opcode);
+	if(_turboAudioPlayback) {
+		_turboAudio->ObserveSourceInstruction(address, opcode);
+	}
 }
 
 void NesConsole::ObserveTurboAudioWrite(uint16_t address, uint8_t value)
@@ -114,7 +126,7 @@ void NesConsole::ObserveTurboAudioWrite(uint16_t address, uint8_t value)
 	if(_audioReplayHash && NesTurboAudio::IsApuWrite(address)) {
 		NesTurboAudioAuto::HashWrite(*_audioReplayHash, GetMasterClock(), address, value);
 	}
-	if(_turboAudio) {
+	if(_turboAudioPlayback && _turboAudio) {
 		_turboAudio->ObserveSourceWrite(address, value);
 	}
 }
@@ -403,7 +415,7 @@ void NesConsole::InternalRunFrame()
 	if(_turboAudioAuto) {
 		_turboAudioAuto->BeginFrame();
 	}
-	if(_turboAudio) {
+	if(_turboAudioPlayback && _turboAudio) {
 		_turboAudio->BeginFrame();
 		if(_turboAudio->_profile.Uses8kBanks() && _turboAudio->_frameSpeed) {
 			// Keep native samples available until the compensated frame is ready.
@@ -430,7 +442,7 @@ void NesConsole::InternalRunFrame()
 	_mapper->EndFrame();
 	_apu->EndFrame();
 
-	if(_turboAudio) {
+	if(_turboAudioPlayback && _turboAudio) {
 		_turboAudio->EndFrame();
 	}
 	_mixer->FinishDeferredOutput(!UsesNesTurboAudio());

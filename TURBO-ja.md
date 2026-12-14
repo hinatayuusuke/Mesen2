@@ -12,16 +12,21 @@
 
 | 分類 | 項目 | 設定 |
 |---|---|---|
-| System | NES Turbo | Onでトグルと自動解析を有効化。Offで等速に戻し、ボタンを通常のゲーム入力に戻します。 |
+| System | NES Turbo | 全体のスイッチ。初期値はOnです。Offにすると等速に戻り、自動解析と音声補正を停止してボタンを通常のゲーム入力に戻します。 |
 | System | NES Turbo Speed | 1、1.5、2、2.5、3、4倍。初期値は2倍です。 |
+| Audio | Audio Auto Analysis | 自動解析・追加解析と保存を行います。初期値はOnです。Offでは既存の解析ファイルを更新しません。 |
+| Audio | Normal Speed Audio | 倍速時に内蔵設定や保存済みの解析結果を使って音声を等速に保ちます。初期値はOnです。Offでは音声もゲームと一緒に速くなります。 |
 | Video | Aspect Ratio | NES・FDS用。Auto（初期値）は従来の比率を維持します。Pixel Perfectは元のドットを正方形で表示します。 |
 | Input | NES Turbo Toggle | ポート1のRetroPadの16ボタンから1つ選びます。初期値はR3です。 |
+| Input | NES Turbo Toggle Exclusive | 初期値はOffで、トグルと元の操作を兼用します。Onにすると従来どおりトグル専用になります。 |
+
+音声設定はゲーム中に個別に切り替えられます。解析結果を固定して使うには **Audio Auto Analysis** だけをOffにします。解析と保存だけ行い、ゲームと同じ倍率で音を聴くには **Normal Speed Audio** だけをOffにします。両方をOffにしても、NES TurboがOnなら倍速操作を使えます。
 
 画面比率を反映するには、RetroArchの「設定 → 映像 → スケーリング → アスペクト比」を **Core Provided（コア提供）** にしてください。ゲーム中に切り替えられます。Pixel Perfectでは、切り取りなしで256×240（16:15）、上下を8ドットずつ切り取ると256×224（8:7）になります。
 
 ドットを均一な大きさでくっきり表示するには、RetroArch側で整数倍スケーリングをオン、バイリニアフィルタリングとシェーダーをオフにし、コア側のNTSC FilterをDisabledにします。
 
-物理ボタンを変更する場合は「クイックメニュー → コントロール → ポート1のコントロール」で希望するボタンに **NES Turbo Toggle** を割り当てます。元の割り当てを解除してリマップを保存してください。選択したRetroPadボタンは有効時にトグル専用になります。Aや方向キーに割り当てると、元のゲーム操作には使えません。
+物理ボタンの変更は「クイックメニュー → コントロール → ポート1のコントロール」で行います。兼用時は元の操作名が残り、例えばAを選ぶと押すたびにA入力と倍速切り替えが同時に行われます。FDSのディスク操作などと重なる場合は、R3を使うか **NES Turbo Toggle Exclusive** をOnにしてください。専用時の操作名は **NES Turbo Toggle** です。
 
 RetroArch標準の早送りを同時に使うと、コアへの呼び出し自体が速くなります。音声等速の確認時は標準の早送り、先読み、巻き戻しをオフにしてください。
 
@@ -49,10 +54,17 @@ RetroArch標準の早送りを同時に使うと、コアへの呼び出し自�
 
 ## Linux版のビルドと回帰テスト
 
-リポジトリ直下で実行します。最後の行は手元のROMへのパスに変更してください。テストは新規の一時フォルダを使います。
+リポジトリ直下で実行します。次の音声テストは独自のテスト用ROMを生成し、解析と適用の4通りの組み合わせ、倍速中の音程、保存済みZIPの再利用を検査します。
 
 ```sh
 make -f Makefile.libretro -j4 platform=unix HAVE_LTO=0 MESENFLAGS="-O1 -DLIBRETRO"
+g++ -std=c++17 -O2 -ILibretro Libretro/tests/turbo_audio_options.cpp -L. -l:mesen2_turbo_libretro.so -Wl,-rpath,'$ORIGIN' -o turbo_audio_options
+./turbo_audio_options "$(mktemp -d)/audio"
+```
+
+以下のテストでは各ROMのパスを手元のファイルに合わせてください。
+
+```sh
 g++ -std=c++17 -ILibretro Libretro/tests/goemon_audio.cpp -L. -l:mesen2_turbo_libretro.so -Wl,-rpath,'$ORIGIN' -o goemon_audio
 ./goemon_audio /path/to/goemon.nes "$(mktemp -d)/goemon"
 ```
