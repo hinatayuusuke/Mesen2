@@ -62,6 +62,7 @@ private:
 
 	bool _nextFrameOverclockDisabled = false;
 	bool _audioOnly = false;
+	class Vrc6Audio* _vrc6Audio = nullptr; // Owned by the live or isolated mapper.
 	bool _turboAudioPlayback = true;
 	unique_ptr<NesTurboAudioAuto> _turboAudioAuto;
 	uint64_t* _audioReplayHash = nullptr;
@@ -95,6 +96,8 @@ public:
 	NesConfig& GetNesConfig();
 
 	void ProcessCpuClock();
+	bool HasVrc6Audio() const { return _vrc6Audio != nullptr; }
+	bool IsVrc6SoundWrite(uint16_t address) const;
 	bool IsAudioOnly() const { return _audioOnly; }
 	bool UsesNesTurboAudio() const;
 	void SetTurboAudioPlayback(bool enabled);

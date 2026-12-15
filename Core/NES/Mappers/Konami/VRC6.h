@@ -227,13 +227,19 @@ protected:
 		UpdatePrgRamAccess();
 	}
 
-	void WriteRegister(uint16_t addr, uint8_t value) override
+	uint16_t DecodeRegister(uint16_t addr) const
 	{
 		if(_model == VRCVariant::VRC6b) {
 			addr = (addr & 0xFFFC) | ((addr & 0x01) << 1) | ((addr & 0x02) >> 1);
 		}
 
-		switch(addr & 0xF003) {
+		return addr & 0xF003;
+	}
+
+	void WriteRegister(uint16_t addr, uint8_t value) override
+	{
+		addr = DecodeRegister(addr);
+		switch(addr) {
 			case 0x8000:
 			case 0x8001:
 			case 0x8002:
@@ -256,7 +262,11 @@ protected:
 
 			case 0xB003:
 				_bankingMode = value;
-				UpdatePpuBanking();
+				if(!_console->IsAudioOnly()) {
+					UpdatePpuBanking();
+				} else if(GetAudioWorkRam()) {
+					UpdatePrgRamAccess();
+				}
 				break;
 
 			case 0xC000:
@@ -297,6 +307,63 @@ protected:
 	}
 
 public:
+	struct AudioState
+	{
+		uint8_t Prg16, Prg8, Mode;
+	};
+
+	bool CanReplayAudio() const
+	{
+		return _model == VRCVariant::VRC6b && _romInfo.MapperID == 26 && !_romInfo.SubMapperID &&
+			_prgSize >= 0x8000 && _prgSize <= 0x40000 && !(_prgSize % 0x4000) &&
+			((!_saveRamSize && !_workRamSize) || (_saveRamSize == 0x2000 && !_workRamSize) ||
+				(_workRamSize == 0x2000 && !_saveRamSize));
+	}
+
+	unique_ptr<VRC6> CreateAudioMapper(NesConsole* console) const
+	{
+		auto mapper = std::make_unique<VRC6>(_model);
+		mapper->InitializeAudioCpuMemory(console, *this);
+		mapper->_audio = std::make_unique<Vrc6Audio>(console);
+		return mapper;
+	}
+
+	AudioState GetAudioState()
+	{
+		// Either switchable window can still be unmapped after power-on.
+		int32_t lo = GetAbsoluteAddress(0x8000).Address;
+		int32_t hi = GetAbsoluteAddress(0xC000).Address;
+		return { uint8_t(lo < 0 ? 0xFF : lo / 0x4000), uint8_t(hi < 0 ? 0xFF : hi / 0x2000), _bankingMode };
+	}
+
+	void SetAudioState(const AudioState& state)
+	{
+		if(state.Prg16 == 0xFF) RemoveCpuMemoryMapping(0x8000, 0xBFFF);
+		else SelectPrgPage2x(0, (state.Prg16 & 15) << 1);
+		if(state.Prg8 == 0xFF) RemoveCpuMemoryMapping(0xC000, 0xDFFF);
+		else SelectPrgPage(2, state.Prg8 & 31);
+		SelectPrgPage(3, -1);
+		_bankingMode = state.Mode;
+		if(GetAudioWorkRam()) UpdatePrgRamAccess();
+	}
+
+	Vrc6Audio* Audio() const { return _audio.get(); }
+	uint8_t* GetAudioWorkRam() const { return _saveRamSize ? _saveRam : _workRamSize ? _workRam : nullptr; }
+	bool AudioRamAccessible() const { return GetAudioWorkRam() && (_bankingMode & 0x80); }
+
+	static bool IsSoundRegister(uint16_t addr)
+	{
+		// Swapping A0/A1 changes the meaning, but not membership in this set.
+		addr &= 0xF003;
+		return addr >= 0x9000 && addr <= 0xB002 && addr != 0xA003;
+	}
+
+	static bool IsAudioRegister(uint16_t addr)
+	{
+		return IsSoundRegister(addr) || (addr & 0xF000) == 0x8000 ||
+			(addr & 0xF000) == 0xC000 || (addr & 0xF003) == 0xB003;
+	}
+
 	VRC6(VRCVariant model) : _model(model)
 	{
 	}

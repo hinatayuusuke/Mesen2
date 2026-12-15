@@ -3,6 +3,7 @@
 #include <bitset>
 #include "NES/Mappers/Nintendo/MMC1.h"
 #include "NES/Mappers/Konami/VRC2_4.h"
+#include "NES/Mappers/Konami/VRC6.h"
 #include "NES/Mappers/Nintendo/MMC3.h"
 #include "NES/NesMemoryManager.h"
 #include "NES/NesTurboAudioProfile.h"
@@ -32,6 +33,7 @@ public:
 
 	static unique_ptr<NesTurboAudio> Create(NesConsole& console, RomData& romData);
 	static bool IsApuWrite(uint16_t address);
+	static bool IsSoundWrite(uint16_t address, bool vrc6) { return IsApuWrite(address) || (vrc6 && VRC6::IsSoundRegister(address)); }
 	static bool IsApuDummyRead(uint16_t address, MemoryOperationType operation);
 	static BaseMapper* GetAudioMapper(NesConsole& console);
 	static NesTurboAudioProfile::PrgBanks GetPrgBanks(BaseMapper& mapper);
@@ -47,9 +49,10 @@ private:
 	friend class NesConsole;
 	friend class NesTurboAudioAnalysis;
 	friend class NesTurboAudioAuto;
-	using MapperState = std::variant<MMC1::AudioState, MMC3::AudioState, VRC2_4::AudioState>;
+	using MapperState = std::variant<MMC1::AudioState, MMC3::AudioState, VRC2_4::AudioState, VRC6::AudioState>;
 	static constexpr uint32_t ProgramSize = 0x8000;
 	static constexpr uint32_t MaxRoutineCycles = 10000;
+	static constexpr uint32_t Vrc6RoutineCycles = 16000;
 	static constexpr uint8_t DmcQuietFrames = 4;
 	static constexpr uint8_t RepeatedDmcQuietFrames = 32;
 	static constexpr uint8_t MinRegularDriverFrames = 3;
@@ -61,6 +64,27 @@ private:
 	static constexpr uint16_t RequestsAddress = 0x00FA;
 
 	enum Request : size_t { Pause, AreaMusic, EventMusic, Noise, Square2, Square1, RequestCount };
+
+	// Only a verified screen split may be replaced by idle time. Keep the
+	// live game running the complete handler, including the mapper IRQ.
+	struct VideoIrq
+	{
+		static constexpr const char* MadaraPrg = "506D0A31C329D38041174DA6804E84BEE2773698";
+		enum class Step { Outside, Inside, Returned, Unsafe };
+		bool Active = false;
+		bool Returning = false;
+		uint16_t Resume = 0;
+		NesCpuState Entry = {};
+
+		Step Observe(NesConsole& console, const string& hash, uint16_t pc, uint8_t opcode);
+		bool AllowsWrite(uint16_t address) const;
+	};
+	struct InterruptDelay
+	{
+		uint16_t Resume, Cycle, Duration;
+	};
+	VideoIrq _videoIrq;
+	vector<InterruptDelay> _verificationDelays;
 
 	struct DriverEvent
 	{
@@ -99,7 +123,7 @@ private:
 		bool Busy = false;
 	};
 
-	using Channels = std::array<uint16_t, 5>;
+	using Channels = std::array<uint16_t, 8>;
 	static string SaveAudioState(NesConsole& console);
 	bool LoadAudioState(const string& snapshot);
 	static Channels GetChannels(NesConsole& console);

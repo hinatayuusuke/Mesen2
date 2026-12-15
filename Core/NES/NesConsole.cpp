@@ -79,6 +79,7 @@ NesConfig& NesConsole::GetNesConfig()
 void NesConsole::ProcessCpuClock()
 {
 	if(_audioOnly) {
+		if(_vrc6Audio) _vrc6Audio->Clock();
 		_apu->ProcessCpuClock();
 		return;
 	}
@@ -118,12 +119,17 @@ void NesConsole::ObserveTurboAudioInstruction(uint16_t address, uint8_t opcode)
 	}
 }
 
+bool NesConsole::IsVrc6SoundWrite(uint16_t address) const
+{
+	return _vrc6Audio && VRC6::IsSoundRegister(address);
+}
+
 void NesConsole::ObserveTurboAudioWrite(uint16_t address, uint8_t value)
 {
 	if(_turboAudioAuto) {
 		_turboAudioAuto->ObserveWrite(address, value);
 	}
-	if(_audioReplayHash && NesTurboAudio::IsApuWrite(address)) {
+	if(_audioReplayHash && NesTurboAudio::IsSoundWrite(address, HasVrc6Audio())) {
 		NesTurboAudioAuto::HashWrite(*_audioReplayHash, GetMasterClock(), address, value);
 	}
 	if(_turboAudioPlayback && _turboAudio) {
@@ -294,6 +300,8 @@ LoadRomResult NesConsole::LoadRom(VirtualFile& romFile)
 		}
 
 		_mapper->InitSpecificMapper(romData);
+		auto* vrc6 = dynamic_cast<VRC6*>(_mapper.get());
+		_vrc6Audio = vrc6 && vrc6->CanReplayAudio() ? vrc6->Audio() : nullptr;
 
 		if(_mapper->GetEpsm()) {
 			_memoryManager->RegisterIODevice(_mapper->GetEpsm());

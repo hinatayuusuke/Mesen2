@@ -33,7 +33,7 @@ RetroArch標準の早送りを同時に使うと、コアへの呼び出し自�
 ## 対応範囲と解析データ
 
 - 等速音声の対象は対応するNTSC版NES・FDSです。FDS版スーパーマリオなどは対象イメージを識別して内蔵設定を使います。FDSの汎用解析はありません。
-- 対象のiNES形式のNROM、MMC1、MMC3、VRC2c、VRC4では、プレイ中に自動で音声処理を記録し、別のエミュレーターで2・3・4倍速を検証します。手動解析の操作はありません。初回は曲の鳴る場面をしばらくプレイしてください。ゲームによっては設定が作成されません。
+- 対象のiNES形式のNROM、MMC1、MMC3、VRC2c、VRC4、VRC6bでは、プレイ中に自動で音声処理を記録し、別のエミュレーターで2・3・4倍速を検証します。手動解析の操作はありません。初回は曲の鳴る場面をしばらくプレイしてください。ゲームによっては設定が作成されません。
 - 未対応の曲、解析完了前、再現できないDMC再生などではゲーム側の音声を倍速で出力します。等速音声が有効になるとログに `normal-speed driver active` と表示されます。
 - 解析結果はコアが使うセーブ先の `TurboAudio/<ROMのSHA-1>.zip` に保存されます。コア別・機種別の保存設定により親フォルダは変わります。既存版の同じROMのZIPは展開せずにこの場所にコピーできます。上書きする場合は事前にバックアップしてください。解析記録を含むため、ZIPが数十MBになることがあります。
 - ステート読み込み時は解析中の区間と一時音声をリセットします。別のコアやスタンドアロン版のステートとの互換性は保証されません。
@@ -52,6 +52,13 @@ RetroArch標準の早送りを同時に使うと、コアへの呼び出し自�
 - 曲や効果音の呼び出しごとに8 KiB単位のバンク配置とPRGモードを復元します。2つの入口を交互に使う音声処理と、待ち時間を指定して曲を切り替える処理に対応します。
 - DMCはPRG ROM末尾の16 KiBが固定配置された状態で、ループやIRQを使わずに再生する場合が対象です。解析結果はVRC4専用の `MesenTurboAudio8` 形式で保存します。
 
+## コナミ VRC6b
+
+- 『魍魎戦記MADARA』日本版（Mapper 26、Submapper 0）では、タイトルからスタートして曲が流れる場面まで進めてください。初回は「Audio Auto Analysis」をOnにします。戦闘曲などのDMC再生も追加検証するには、そのままプレイを続けてください。
+- 内蔵APUとVRC6の矩形波2音、ノコギリ波1音を同じ音声用CPUで再生します。ゲームの進行に合わせて曲変更と効果音の要求を渡し、定期更新を等速に保ちます。音声用のRAMはゲームのセーブRAMから独立しています。
+- 対象はPRG ROMが32〜256 KiB（16 KiB単位）、PRG RAMが0または8 KiBのMapper 26、Submapper 0です。Mapper 24は等速音声の対象外です。DMCは末尾の固定8 KiB内で、ループとDMC IRQを使わないサンプルが対象です。定期更新中の割り込みはMADARAで確認した画面更新経路だけに対応し、未確認の経路ではゲーム側の音声に戻します。
+- 解析ZIPには拡張音源の記録を含む `MesenTurboAudio9` 形式を使います。VRC2c・VRC4を含む従来形式は変更していません。
+
 ## Linux版のビルドと回帰テスト
 
 リポジトリ直下で実行します。次の音声テストは独自のテスト用ROMを生成し、解析と適用の4通りの組み合わせ、倍速中の音程、保存済みZIPの再利用を検査します。
@@ -60,6 +67,8 @@ RetroArch標準の早送りを同時に使うと、コアへの呼び出し自�
 make -f Makefile.libretro -j4 platform=unix HAVE_LTO=0 MESENFLAGS="-O1 -DLIBRETRO"
 g++ -std=c++17 -O2 -ILibretro Libretro/tests/turbo_audio_options.cpp -L. -l:mesen2_turbo_libretro.so -Wl,-rpath,'$ORIGIN' -o turbo_audio_options
 ./turbo_audio_options "$(mktemp -d)/audio"
+# VRC6bの矩形波1、矩形波2、ノコギリ波を1音ずつ検査
+for voice in 1 2 3; do ./turbo_audio_options "$(mktemp -d)/audio" "$voice" || exit 1; done
 ```
 
 以下のテストでは各ROMのパスを手元のファイルに合わせてください。
@@ -76,6 +85,13 @@ g++ -std=c++17 -ILibretro Libretro/tests/goemon_audio.cpp -L. -l:mesen2_turbo_li
 ```sh
 g++ -std=c++17 -O2 -ILibretro Libretro/tests/goemon2_audio.cpp -L. -l:mesen2_turbo_libretro.so -Wl,-rpath,'$ORIGIN' -o goemon2_audio
 ./goemon2_audio /path/to/goemon2.nes "$(mktemp -d)/goemon2"
+```
+
+『MADARA』では新規ゲームから戦闘まで進み、生成したZIPを再読込します。戦闘待機中のBGMを1.5・2・2.5・3・4倍速で等速時と比較し、2倍速で遭遇・攻撃・勝利・フィールド復帰の音声出力、トグル操作とステート復元を検査します。
+
+```sh
+g++ -std=c++17 -O2 -ILibretro Libretro/tests/madara_audio.cpp -L. -l:mesen2_turbo_libretro.so -Wl,-rpath,'$ORIGIN' -o madara_audio
+./madara_audio /path/to/madara.nes "$(mktemp -d)/madara"
 ```
 
 ## Windows版のビルドとテスト

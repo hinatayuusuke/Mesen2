@@ -52,6 +52,13 @@ public:
 		Reset();
 	}
 
+	void GetTones(uint16_t& pulse1, uint16_t& pulse2, uint16_t& saw) const
+	{
+		pulse1 = _pulse1.Tone(_haltAudio);
+		pulse2 = _pulse2.Tone(_haltAudio);
+		saw = _saw.Tone(_haltAudio);
+	}
+
 	void Reset()
 	{
 		_lastOutput = 0;

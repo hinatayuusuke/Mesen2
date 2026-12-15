@@ -26,6 +26,12 @@ private:
 	}
 
 public:
+	uint16_t Tone(bool halted) const
+	{
+		return (_frequency >> _frequencyShift) | (_enabled ? 0x8000 : 0) |
+			(_enabled && !halted && _accumulatorRate ? 0x4000 : 0);
+	}
+
 	void WriteReg(uint16_t addr, uint8_t value)
 	{
 		switch(addr & 0x03) {

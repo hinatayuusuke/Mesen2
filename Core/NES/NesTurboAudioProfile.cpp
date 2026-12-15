@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "NES/NesTurboAudioProfile.h"
 #include "NES/RomData.h"
+#include "NES/NesTurboAudio.h"
 #include "Utilities/sha1.h"
 
 namespace
@@ -61,9 +62,16 @@ namespace
 		for(size_t i = 0; i < count; i++) {
 			NesTurboAudioProfile::PrgBanks banks = {};
 			for(size_t slot = 0; slot < profile.PrgBankCount(); slot++) {
-				if(!(in >> banks[slot]) || banks[slot] >= prgSize || banks[slot] % profile.PrgBankSize()) {
+				if(!(in >> banks[slot])) return false;
+				if(profile.IsVrc6() && slot < 3 && banks[slot] == UINT32_MAX) continue;
+				if(banks[slot] >= prgSize || banks[slot] % profile.PrgBankSize()) {
 					return false;
 				}
+			}
+			if(profile.IsVrc6()) {
+				bool paired = banks[0] == UINT32_MAX ? banks[1] == UINT32_MAX :
+					banks[0] % 0x4000 == 0 && banks[1] == banks[0] + 0x2000;
+				if(!paired || banks[3] != prgSize - 0x2000) return false;
 			}
 			if((profile.Mapper == NesAudioMapper::Vrc2c && (banks[2] != prgSize - 0x4000 || banks[3] != prgSize - 0x2000)) ||
 				((profile.Mapper == NesAudioMapper::Mmc3 || profile.Mapper == NesAudioMapper::Vrc4) && (banks[3] != prgSize - 0x2000 ||
@@ -113,7 +121,7 @@ namespace
 		for(size_t i = 0; i < count; i++) {
 			uint32_t address, offset;
 			if(!(in >> address >> offset) || offset >= prgSize ||
-				!((address >= 0x4000 && address <= 0x4013) || address == 0x4015 || address == 0x4017)) {
+				address > 0xFFFF || !NesTurboAudio::IsSoundWrite(address, profile.IsVrc6())) {
 				return false;
 			}
 			NesTurboAudioProfile::Routine writer{ static_cast<uint16_t>(address), offset };
@@ -177,10 +185,11 @@ bool NesTurboAudioProfile::CanRecord(const RomData& rom)
 		return size >= 0x4000 && size <= 0x80000 && size % 0x4000 == 0 &&
 			std::max(0, rom.SaveRamSize) + std::max(0, rom.WorkRamSize) <= 0x2000;
 	}
-	if(IsVrc4(rom) || (rom.Info.MapperID == 25 && rom.Info.SubMapperID == 3)) {
+	bool vrc6 = rom.Info.MapperID == 26 && !rom.Info.SubMapperID;
+	if(vrc6 || IsVrc4(rom) || (rom.Info.MapperID == 25 && rom.Info.SubMapperID == 3)) {
 		int ram = std::max(0, rom.SaveRamSize) + std::max(0, rom.WorkRamSize);
 		return size >= 0x8000 && size <= 0x40000 && size % 0x4000 == 0 &&
-			(ram == 0x2000 || (IsVrc4(rom) && ram == 0));
+			(ram == 0x2000 || ((vrc6 || IsVrc4(rom)) && ram == 0));
 	}
 	if(rom.Info.MapperID == 4 && rom.Info.SubMapperID == 0) {
 		return size >= 0x8000 && size <= 0x80000 && size % 0x2000 == 0 &&
@@ -213,14 +222,15 @@ std::optional<NesTurboAudioProfile> NesTurboAudioProfile::Find(RomData& rom)
 	bool mmc3 = rom.Info.MapperID == 4;
 	bool vrc2c = rom.Info.MapperID == 25 && rom.Info.SubMapperID == 3;
 	bool vrc4 = IsVrc4(rom);
-	bool banked = rom.Info.MapperID == 1 || mmc3 || vrc2c || vrc4;
+	bool vrc6 = rom.Info.MapperID == 26;
+	bool banked = rom.Info.MapperID == 1 || mmc3 || vrc2c || vrc4 || vrc6;
 	if(!storage.IsValid() || storage.Profile().empty() || storage.Profile().size() > (banked ? 131072 : 32768)) {
 		return builtin;
 	}
 	std::istringstream in(storage.Profile());
 	string header;
 	NesTurboAudioProfile profile;
-	profile.Mapper = vrc4 ? NesAudioMapper::Vrc4 : vrc2c ? NesAudioMapper::Vrc2c : mmc3 ? NesAudioMapper::Mmc3 :
+	profile.Mapper = vrc6 ? NesAudioMapper::Vrc6b : vrc4 ? NesAudioMapper::Vrc4 : vrc2c ? NesAudioMapper::Vrc2c : mmc3 ? NesAudioMapper::Mmc3 :
 		banked ? NesAudioMapper::Mmc1 : NesAudioMapper::Linear;
 	profile.FileHash = storage.Generation();
 	uint32_t address, entry, smb;
@@ -232,9 +242,10 @@ std::optional<NesTurboAudioProfile> NesTurboAudioProfile::Find(RomData& rom)
 	bool mmc3Format = header == "MesenTurboAudio6";
 	bool vrc2cFormat = header == "MesenTurboAudio7";
 	bool vrc4Format = header == "MesenTurboAudio8";
-	bool vrcFormat = vrc2cFormat || vrc4Format;
+	bool vrc6Format = header == "MesenTurboAudio9";
+	bool vrcFormat = vrc2cFormat || vrc4Format || vrc6Format;
 	bool analyzed = vrcFormat || mmc3Format || buffered || dmc || header == "MesenTurboAudio3";
-	if(vrc2c != vrc2cFormat || vrc4 != vrc4Format || mmc3 != mmc3Format ||
+	if(vrc6 != vrc6Format || vrc2c != vrc2cFormat || vrc4 != vrc4Format || mmc3 != mmc3Format ||
 		(!analyzed && (builtin || header != (banked ? "MesenTurboAudio2" : "MesenTurboAudio1"))) ||
 		(address != 0 && (address < 0x8000 || address > 0xFFFC)) ||
 		entry < 0x8000 || entry > 0xFFFF || smb > 1 || (banked && smb != 0) ||
@@ -267,7 +278,7 @@ std::optional<NesTurboAudioProfile> NesTurboAudioProfile::Find(RomData& rom)
 				return builtin;
 			}
 			if(hasDmc) {
-				profile.DmcPrgBank = static_cast<uint32_t>(rom.PrgRom.size() - 0x4000);
+				profile.DmcPrgBank = static_cast<uint32_t>(rom.PrgRom.size() - (vrc6 ? 0x2000 : 0x4000));
 			}
 		}
 		if(mmc3 || vrcFormat) {
@@ -313,7 +324,7 @@ std::optional<NesTurboAudioProfile> NesTurboAudioProfile::Find(RomData& rom)
 bool NesTurboAudioProfile::Save(const string& imageHash, const NesTurboAudioSaveOptions& options)
 {
 	std::ostringstream out;
-	out << (Mapper == NesAudioMapper::Vrc4 ? "MesenTurboAudio8\n" :
+	out << (IsVrc6() ? "MesenTurboAudio9\n" : Mapper == NesAudioMapper::Vrc4 ? "MesenTurboAudio8\n" :
 		Mapper == NesAudioMapper::Vrc2c ? "MesenTurboAudio7\n" : Mapper == NesAudioMapper::Mmc3 ? "MesenTurboAudio6\n" :
 		DmcPrgBank ? "MesenTurboAudio5\n" : OutputBlock ? "MesenTurboAudio4\n" :
 		Analyzed() ? "MesenTurboAudio3\n" : Banked() ? "MesenTurboAudio2\n" : "MesenTurboAudio1\n")

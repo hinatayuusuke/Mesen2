@@ -138,8 +138,8 @@ void NesTurboAudioAnalysis::SerializeEvidenceFrame(EvidenceBuffer& buffer, Frame
 	}
 	buffer.Text(frame.Audio, newSegment);
 	buffer.Bytes(frame.StartRam.data(), frame.StartRam.size());
-	for(uint16_t& channel : frame.Channels) {
-		buffer.Number(channel);
+	for(size_t i = 0; i < (_console.HasVrc6Audio() ? 8u : 5u); ++i) {
+		buffer.Number(frame.Channels[i]);
 	}
 	buffer.Items(frame.Accesses, MaxFrameAccesses, 11, [&](Access& access) {
 		buffer.Number(access.Cycle);
@@ -167,7 +167,14 @@ void NesTurboAudioAnalysis::SerializeEvidenceFrame(EvidenceBuffer& buffer, Frame
 		buffer.Number(call.Cpu.Y);
 		buffer.Number(call.Cpu.PS);
 		const auto kind = NesTurboAudio::MapperKind(_mapper);
-		if(kind == NesAudioMapper::Vrc2c || kind == NesAudioMapper::Vrc4) {
+		if(kind == NesAudioMapper::Vrc6b) {
+			if(buffer.Reading) call.Mapper = VRC6::AudioState{};
+			auto& mapper = std::get<VRC6::AudioState>(call.Mapper);
+			buffer.Number(mapper.Prg16);
+			buffer.Number(mapper.Prg8);
+			buffer.Number(mapper.Mode);
+			for(auto& bank : call.Banks) buffer.Number(bank);
+		} else if(kind == NesAudioMapper::Vrc2c || kind == NesAudioMapper::Vrc4) {
 			if(buffer.Reading) call.Mapper = VRC2_4::AudioState{};
 			auto& mapper = std::get<VRC2_4::AudioState>(call.Mapper);
 			buffer.Number(mapper.Prg0);
@@ -225,7 +232,7 @@ bool NesTurboAudioAnalysis::ValidateEvidenceFrame(const Frame& frame, size_t prg
 				}
 				break;
 			case AccessType::WriteApu:
-				if(!NesTurboAudio::IsApuWrite(access.Address) || (access.PrgOffset != UINT32_MAX && access.PrgOffset >= prgSize)) {
+				if(!NesTurboAudio::IsSoundWrite(access.Address, _console.HasVrc6Audio()) || (access.PrgOffset != UINT32_MAX && access.PrgOffset >= prgSize)) {
 					return false;
 				}
 				break;
@@ -235,6 +242,8 @@ bool NesTurboAudioAnalysis::ValidateEvidenceFrame(const Frame& frame, size_t prg
 				}
 				break;
 			case AccessType::DmcRead:
+				if(_console.HasVrc6Audio() && (access.Address < 0xE000 ||
+					access.PrgOffset != prgSize - 0x2000 + (access.Address & 0x1FFF))) return false;
 				if(access.Address < 0xC000 || access.PrgOffset >= prgSize ||
 					(access.Address & 0x3FFFu) != (access.PrgOffset & 0x3FFFu)) {
 					return false;
@@ -244,6 +253,11 @@ bool NesTurboAudioAnalysis::ValidateEvidenceFrame(const Frame& frame, size_t prg
 				if(access.Address != 0x4015 || access.Cycle != 0) {
 					return false;
 				}
+				break;
+			case AccessType::InterruptDelay:
+				if(!_console.HasVrc6Audio() || _programHash != NesTurboAudio::VideoIrq::MadaraPrg ||
+					access.Address < 0x8000 || access.PrgOffset < 7 || access.PrgOffset > 540 ||
+					access.Cycle <= access.PrgOffset) return false;
 				break;
 			case AccessType::MapperWrite:
 				if(!NesTurboAudio::IsAudioRegister(_mapper, access.Address)) {
@@ -257,6 +271,10 @@ bool NesTurboAudioAnalysis::ValidateEvidenceFrame(const Frame& frame, size_t prg
 	}
 	auto validCalls = [&](const vector<Call>& calls, bool inlineBlock) {
 		return std::all_of(calls.begin(), calls.end(), [&](const Call& call) {
+			if(auto* vrc = std::get_if<VRC6::AudioState>(&call.Mapper)) {
+				if((vrc->Prg16 != 0xFF && vrc->Prg16 >= prgSize / 0x4000) ||
+					(vrc->Prg8 != 0xFF && vrc->Prg8 >= prgSize / 0x2000)) return false;
+			}
 			if(auto* vrc = std::get_if<VRC2_4::AudioState>(&call.Mapper)) {
 				if(vrc->PrgMode > 1 || vrc->Prg0 > 31 || vrc->Prg1 > 31) return false;
 			}

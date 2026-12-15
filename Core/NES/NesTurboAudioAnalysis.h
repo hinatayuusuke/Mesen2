@@ -25,7 +25,7 @@ private:
 	using Ram = std::array<uint8_t, NesTurboAudioRam::RamSize>;
 	using RamAddresses = std::bitset<NesTurboAudioRam::RamSize>;
 
-	enum class AccessType : uint8_t { ReadRam, WriteRam, WriteApu, Unsupported, ReadApuStatus, DmcRead, DmcActive, MapperWrite };
+	enum class AccessType : uint8_t { ReadRam, WriteRam, WriteApu, Unsupported, ReadApuStatus, DmcRead, DmcActive, MapperWrite, InterruptDelay };
 	struct Access
 	{
 		uint16_t Cycle;
@@ -95,6 +95,7 @@ private:
 	vector<Frame> _frames;
 	Frame _frame;
 	vector<size_t> _stack;
+	NesTurboAudio::VideoIrq _videoIrq;
 	std::optional<Call> _inlineStart;
 	size_t _traceBytes = 0;
 	uint32_t _unsupported = 0;

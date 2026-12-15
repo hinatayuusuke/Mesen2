@@ -27,7 +27,7 @@ static bool options(unsigned cmd, void* data)
 	return environment(cmd, data);
 }
 
-static void makeToneRom(const fs::path& path)
+static void makeToneRom(const fs::path& path, unsigned voice)
 {
 	// NROM with a pulse sweeping between approximately 250 and 290 Hz.
 	// The NMI calls a recurring sound routine that the analyzer can identify.
@@ -39,10 +39,25 @@ static void makeToneRom(const fs::path& path)
 		0xa9,0x80,0x8d,0,0x20,0x4c,0x1e,0xe0
 	};
 	const uint8_t nmi[] = {0x20,0,0xe1,0x40};
-	const uint8_t update[] = {0xe6,0x20,0xa5,0x20,0x29,0x3f,0x09,0x80,0x8d,2,0x40,0x60};
+	// The optional VRC6b cases leave the built-in APU silent. A0/A1
+	// are swapped, so the frequency low byte is at raw register +2.
+	const uint8_t target = voice ? uint8_t(0x80 + voice * 0x10) : 0x40;
+	const uint8_t low = voice == 3 ? 0xC0 : 0x80;
+	const uint8_t update[] = {0xe6,0x20,0xa5,0x20,0x29,0x3f,0x09,low,0x8d,2,target,0x60};
 	const uint8_t vectors[] = {0x80,0xe0,0,0xe0,0x83,0xe0};
 	std::copy(std::begin(header), std::end(header), rom.begin());
-	std::copy(std::begin(init), std::end(init), rom.begin() + 16 + 0x6000);
+	if(voice) {
+		rom[6] = 0xA0;
+		rom[7] = 0x18; // NES 2.0, mapper 26
+		const uint8_t level = voice == 3 ? 32 : 0x7F;
+		const uint8_t vrcInit[] = {
+			0x78,0xd8,0xa2,0xff,0x9a,0xa9,level,0x8d,0,target,0xa9,0x81,0x8d,1,target,
+			0xa9,0x80,0x8d,0,0x20,0x4c,0x14,0xe0
+		};
+		std::copy(std::begin(vrcInit), std::end(vrcInit), rom.begin() + 16 + 0x6000);
+	} else {
+		std::copy(std::begin(init), std::end(init), rom.begin() + 16 + 0x6000);
+	}
 	std::copy(std::begin(nmi), std::end(nmi), rom.begin() + 16 + 0x6080);
 	std::copy(std::begin(update), std::end(update), rom.begin() + 16 + 0x6100);
 	std::copy(std::begin(vectors), std::end(vectors), rom.begin() + 16 + 0x7ffa);
@@ -80,12 +95,14 @@ static void checkTone(bool expectedNormal)
 
 int main(int argc, char** argv)
 {
-	if(argc != 2) return 2;
+	if(argc != 2 && argc != 3) return 2;
+	unsigned voice = argc == 3 ? std::stoul(argv[2]) : 0;
+	if(voice > 3) return 2;
 	const auto root = fs::absolute(argv[1]);
 	initHost(root);
 	retro_set_environment(options);
 	const auto file = root / "tone.nes";
-	makeToneRom(file);
+	makeToneRom(file, voice);
 	auto archive = [&]() -> fs::path {
 		if(fs::exists(root / "TurboAudio")) {
 			for(auto& item : fs::directory_iterator(root / "TurboAudio")) {

@@ -275,9 +275,9 @@ void NesTurboAudioAuto::ObserveWrite(uint16_t address, uint8_t value)
 	if(!_recording) {
 		return;
 	}
-	if(NesTurboAudio::IsApuWrite(address)) {
+	if(NesTurboAudio::IsSoundWrite(address, _console.HasVrc6Audio())) {
 		HashWrite(_frame.AudioHash, _console.GetMasterClock(), address, value);
-		_frame.TonalWrites |= address <= 0x400f;
+		_frame.TonalWrites |= address <= 0x400f || address >= 0x9000;
 		if(address == 0x4015 && (value & 0x10)) {
 			_frame.DmcWrites = true;
 			if(_console._turboAudio && _console._turboAudio->_profile.Mapper != NesAudioMapper::Mmc3 && !_console._turboAudio->_profile.DmcPrgBank) {
@@ -592,7 +592,13 @@ bool NesTurboAudioAuto::Replay(NesConsole& console, const Window& window, const 
 				break;
 			}
 		}
-		dmcExpected |= frame.DmcWrites;
+		// A VRC6 percussion hit late in a passage may not yet be due at
+		// normal tempo. The 1x trace already checks every DMA byte. Require
+		// actual playback here when the audio clock has reached that hit.
+		if(!profile || !profile->IsVrc6() ||
+			(uint64_t(frame.Number - window.Start.Number) + 1) * speed <= window.Frames.size() * 100) {
+			dmcExpected |= frame.DmcWrites;
+		}
 		if((frame.TonalWrites || (dmcPlayback && frame.DmcWrites)) && !dmcFallback &&
 			(dmcPlayback || !console.GetApu()->IsDmcSamplePlaying())) {
 			++tonal;
