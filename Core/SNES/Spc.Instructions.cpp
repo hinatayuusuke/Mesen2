@@ -18,11 +18,22 @@ void Spc::Run()
 	}
 }
 
+#ifndef DUMMYSPC
+void Spc::RunTo(uint64_t cycle)
+{
+	// The playback SPC has its own clock. DMA and CPU polling never
+	// advance it, and a stopped playback SPC must not stop the game.
+	while(_state.Cycle < cycle && _state.StopState == SnesCpuStopState::Running) {
+		ProcessCycle();
+	}
+}
+#endif
+
 void Spc::ProcessCycle()
 {
 	if(_opStep == SpcOpStep::ReadOpCode) {
 #ifndef DUMMYSPC
-		_emu->ProcessInstruction<CpuType::Spc>();
+		if(!_isolated) _emu->ProcessInstruction<CpuType::Spc>();
 #endif
 		_opCode = GetOpCode();
 		_opStep = SpcOpStep::Addressing;
@@ -2181,7 +2192,9 @@ void Spc::STOP()
 	//STOP / SLEEP
 	if(_state.StopState == SnesCpuStopState::Running) {
 		//Prevent looping audio when SPC is stopped
-		_emu->GetSoundMixer()->StopAudio();
+#ifndef DUMMYSPC
+		if(!_isolated) _emu->GetSoundMixer()->StopAudio();
+#endif
 	}
 
 	_state.StopState = SnesCpuStopState::Stopped;

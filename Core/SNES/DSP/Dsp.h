@@ -37,6 +37,7 @@ private:
 public:
 	Dsp(Emulator* emu, SnesConsole* console, Spc* spc);
 
+	void CopyPlaybackState(const Dsp& source);
 	void LoadSpcFileRegs(uint8_t* regs);
 	void Reset();
 

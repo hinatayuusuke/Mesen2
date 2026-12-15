@@ -640,9 +640,15 @@
     <ClInclude Include="SNES\SnesState.h">
       <Filter>SNES</Filter>
     </ClInclude>
+    <ClCompile Include="SNES\SnesTurboAudio.cpp">
+      <Filter>SNES</Filter>
+    </ClCompile>
     <ClCompile Include="SNES\Spc.cpp">
       <Filter>SNES</Filter>
     </ClCompile>
+    <ClInclude Include="SNES\SnesTurboAudio.h">
+      <Filter>SNES</Filter>
+    </ClInclude>
     <ClInclude Include="SNES\Spc.h">
       <Filter>SNES</Filter>
     </ClInclude>

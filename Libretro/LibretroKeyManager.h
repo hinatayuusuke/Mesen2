@@ -118,9 +118,9 @@ public:
         _supportsInputBitmasks = supportsInputBitmasks;
     }
 
-	// The NES polls its controllers on a scanline in each internal frame.
+	// All internal NES/SNES frames share one frontend input sample.
 	// Sample once, then mask the toggle only when exclusive mode is enabled.
-	bool BeginNesFrame(unsigned button, bool reserve)
+	bool BeginTurboFrame(unsigned button, bool reserve)
 	{
 		RefreshState();
 		_frozen = true;
@@ -132,7 +132,7 @@ public:
 		return pressed;
 	}
 
-	void EndNesFrame() { _frozen = false; }
+	void EndTurboFrame() { _frozen = false; }
 
     // Inherited via IKeyManager
     virtual void RefreshState() override

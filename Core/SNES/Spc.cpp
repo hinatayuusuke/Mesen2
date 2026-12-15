@@ -18,19 +18,27 @@
 #include "Utilities/Serializer.h"
 #include "Shared/MemoryOperationType.h"
 
-Spc::Spc(SnesConsole* console)
+#ifndef DUMMYSPC
+#include "SNES/SnesTurboAudio.h"
+#include "SNES/BaseCartridge.h"
+#endif
+
+Spc::Spc(SnesConsole* console, bool isolated)
 {
 	_emu = console->GetEmulator();
 	_console = console;
 	_memoryManager = console->GetMemoryManager();
 
 	_ram = new uint8_t[Spc::SpcRamSize];
-	_emu->RegisterMemory(MemoryType::SpcRam, _ram, Spc::SpcRamSize);
-	_console->InitializeRam(_ram, Spc::SpcRamSize);
-
-	_emu->RegisterMemory(MemoryType::SpcRom, _spcBios, Spc::SpcRomSize);
-
 #ifndef DUMMYSPC
+	_isolated = isolated;
+	if(!isolated) {
+		_emu->RegisterMemory(MemoryType::SpcRam, _ram, Spc::SpcRamSize);
+		_console->InitializeRam(_ram, Spc::SpcRamSize);
+		_emu->RegisterMemory(MemoryType::SpcRom, _spcBios, Spc::SpcRomSize);
+	} else {
+		memset(_ram, 0, Spc::SpcRamSize);
+	}
 	_dsp.reset(new Dsp(_emu, console, this));
 #endif
 
@@ -59,12 +67,16 @@ Spc::Spc(SnesConsole* console)
 #ifndef DUMMYSPC
 Spc::~Spc()
 {
+	_turbo.reset();
 	delete[] _ram;
 }
 #endif
 
 void Spc::Reset()
 {
+#ifndef DUMMYSPC
+	_turbo.reset();
+#endif
 	_state.StopState = SnesCpuStopState::Running;
 
 	_state.Timer0.Reset();
@@ -137,6 +149,7 @@ void Spc::UpdateClockRatio()
 void Spc::ExitExecLoop()
 {
 #ifndef DUMMYSPC
+	if(_isolated) return;
 	_state.Cycle = _memoryManager->GetMasterClock() * _clockRatio;
 #endif
 }
@@ -265,7 +278,7 @@ uint8_t Spc::Read(uint16_t addr, MemoryOperationType type)
 	}
 
 #ifndef DUMMYSPC
-	_emu->ProcessMemoryRead<CpuType::Spc>(addr, value, type);
+	if(!_isolated) _emu->ProcessMemoryRead<CpuType::Spc>(addr, value, type);
 #else
 	LogMemoryOperation(addr, value, type);
 #endif
@@ -283,7 +296,7 @@ void Spc::Write(uint16_t addr, uint8_t value, MemoryOperationType type)
 
 	//Writes always affect the underlying RAM
 	if(_state.WriteEnabled) {
-		if(_emu->ProcessMemoryWrite<CpuType::Spc>(addr, value, type)) {
+		if(_isolated || _emu->ProcessMemoryWrite<CpuType::Spc>(addr, value, type)) {
 			_ram[addr] = value;
 		}
 	}
@@ -355,6 +368,9 @@ uint8_t Spc::CpuReadRegister(uint16_t addr)
 void Spc::CpuWriteRegister(uint32_t addr, uint8_t value)
 {
 	Run();
+#ifndef DUMMYSPC
+	if(_turbo) _turbo->Write(addr & 3, value);
+#endif
 	if(_state.NewCpuRegs[addr & 0x03] != value) {
 		_state.NewCpuRegs[addr & 0x03] = value;
 
@@ -376,7 +392,7 @@ uint8_t Spc::DspReadRam(uint16_t addr)
 {
 	uint8_t value = _ram[addr];
 #ifndef DUMMYSPC
-	_emu->ProcessMemoryRead<CpuType::Spc, 1, MemoryAccessFlags::DspAccess>(addr, value, MemoryOperationType::Read);
+	if(!_isolated) _emu->ProcessMemoryRead<CpuType::Spc, 1, MemoryAccessFlags::DspAccess>(addr, value, MemoryOperationType::Read);
 #endif
 	return value;
 }
@@ -384,10 +400,31 @@ uint8_t Spc::DspReadRam(uint16_t addr)
 void Spc::DspWriteRam(uint16_t addr, uint8_t value)
 {
 #ifndef DUMMYSPC
-	_emu->ProcessMemoryWrite<CpuType::Spc, 1, MemoryAccessFlags::DspAccess>(addr, value, MemoryOperationType::Write);
+	if(!_isolated) _emu->ProcessMemoryWrite<CpuType::Spc, 1, MemoryAccessFlags::DspAccess>(addr, value, MemoryOperationType::Write);
 #endif
 	_ram[addr] = value;
 }
+
+#ifndef DUMMYSPC
+void Spc::ConfigureTurbo(unsigned speed, bool analyze, bool playback)
+{
+	if(!analyze && !playback) {
+		_turbo.reset();
+		return;
+	}
+	if(!_turbo) {
+		auto* cart = _console->GetCartridge();
+		if(!cart || cart->GetGameboy() || cart->GetSpcData() || _console->GetMsu1()) return;
+		_turbo = std::make_unique<SnesTurboAudio>(*this, cart->GetSha1Hash());
+	}
+	_turbo->Configure(speed, analyze, playback);
+}
+
+bool Spc::UsesTurboAudio() const
+{
+	return _turbo && _turbo->Active();
+}
+#endif
 
 void Spc::ProcessEndFrame()
 {
@@ -395,11 +432,15 @@ void Spc::ProcessEndFrame()
 
 	UpdateClockRatio();
 
-	if(_state.StopState == SnesCpuStopState::Running) {
-		uint16_t sampleCount = _dsp->GetSampleCount();
-		if(sampleCount != 0) {
-			_emu->GetSoundMixer()->PlayAudioBuffer(_dsp->GetSamples(), sampleCount / 2, _spcSampleRate);
+	if(_state.StopState == SnesCpuStopState::Running && _dsp->GetSampleCount()) {
+		Dsp* output = _dsp.get();
+#ifndef DUMMYSPC
+		if(_turbo) output = _turbo->FinishBuffer();
+#endif
+		if(output->GetSampleCount()) {
+			_emu->GetSoundMixer()->PlayAudioBuffer(output->GetSamples(), output->GetSampleCount() / 2, _spcSampleRate);
 		}
+		if(output != _dsp.get()) output->ResetOutput();
 	}
 	_dsp->ResetOutput();
 }
@@ -453,6 +494,9 @@ uint8_t* Spc::GetSpcRom()
 
 void Spc::Serialize(Serializer& s)
 {
+#ifndef DUMMYSPC
+	if(!s.IsSaving()) _turbo.reset();
+#endif
 	if(s.IsSaving() && s.GetFormat() != SerializeFormat::Map) {
 		//Catch up SPC to main CPU before creating the state
 		Run();

@@ -12,25 +12,33 @@
 
 | 分類 | 項目 | 設定 |
 |---|---|---|
-| System | NES Turbo | 全体のスイッチ。初期値はOnです。Offにすると等速に戻り、自動解析と音声補正を停止してボタンを通常のゲーム入力に戻します。 |
-| System | NES Turbo Speed | 1、1.5、2、2.5、3、4倍。初期値は2倍です。 |
+| System | NES/SNES Turbo | 全体のスイッチ。初期値はOnです。Offにすると等速に戻り、自動解析と音声補正を停止してボタンを通常のゲーム入力に戻します。 |
+| System | NES/SNES Turbo Speed | 1、1.5、2、2.5、3、4倍。初期値は2倍です。 |
 | Audio | Audio Auto Analysis | 自動解析・追加解析と保存を行います。初期値はOnです。Offでは既存の解析ファイルを更新しません。 |
 | Audio | Normal Speed Audio | 倍速時に内蔵設定や保存済みの解析結果を使って音声を等速に保ちます。初期値はOnです。Offでは音声もゲームと一緒に速くなります。 |
-| Video | Aspect Ratio | NES・FDS用。Auto（初期値）は従来の比率を維持します。Pixel Perfectは元のドットを正方形で表示します。 |
-| Input | NES Turbo Toggle | ポート1のRetroPadの16ボタンから1つ選びます。初期値はR3です。 |
-| Input | NES Turbo Toggle Exclusive | 初期値はOffで、トグルと元の操作を兼用します。Onにすると従来どおりトグル専用になります。 |
+| Video | Aspect Ratio | NES・FDS・SNES用。Auto（初期値）は従来の比率を維持します。Pixel Perfectは元のドットを正方形で表示します。 |
+| Input | NES/SNES Turbo Toggle | ポート1のRetroPadの16ボタンから1つ選びます。初期値はR3です。 |
+| Input | NES/SNES Turbo Toggle Exclusive | 初期値はOffで、トグルと元の操作を兼用します。Onにすると従来どおりトグル専用になります。 |
 
-音声設定はゲーム中に個別に切り替えられます。解析結果を固定して使うには **Audio Auto Analysis** だけをOffにします。解析と保存だけ行い、ゲームと同じ倍率で音を聴くには **Normal Speed Audio** だけをOffにします。両方をOffにしても、NES TurboがOnなら倍速操作を使えます。
+音声設定はゲーム中に個別に切り替えられます。解析結果を固定して使うには **Audio Auto Analysis** だけをOffにします。解析と保存だけ行い、ゲームと同じ倍率で音を聴くには **Normal Speed Audio** だけをOffにします。両方をOffにしても、NES/SNES TurboがOnなら倍速操作を使えます。
 
-画面比率を反映するには、RetroArchの「設定 → 映像 → スケーリング → アスペクト比」を **Core Provided（コア提供）** にしてください。ゲーム中に切り替えられます。Pixel Perfectでは、切り取りなしで256×240（16:15）、上下を8ドットずつ切り取ると256×224（8:7）になります。
+画面比率を反映するには、RetroArchの「設定 → 映像 → スケーリング → アスペクト比」を **Core Provided（コア提供）** にしてください。ゲーム中に切り替えられます。Pixel Perfectでは、NES・FDSでは切り取りなしで256×240（16:15）、上下を8ドットずつ切り取ると256×224（8:7）になります。SNESでは切り取りなしの通常解像度が256×239で、高解像度時も同じ比率です。
 
 ドットを均一な大きさでくっきり表示するには、RetroArch側で整数倍スケーリングをオン、バイリニアフィルタリングとシェーダーをオフにし、コア側のNTSC FilterをDisabledにします。
 
-物理ボタンの変更は「クイックメニュー → コントロール → ポート1のコントロール」で行います。兼用時は元の操作名が残り、例えばAを選ぶと押すたびにA入力と倍速切り替えが同時に行われます。FDSのディスク操作などと重なる場合は、R3を使うか **NES Turbo Toggle Exclusive** をOnにしてください。専用時の操作名は **NES Turbo Toggle** です。
+物理ボタンの変更は「クイックメニュー → コントロール → ポート1のコントロール」で行います。兼用時は元の操作名が残り、例えばAを選ぶと押すたびにA入力と倍速切り替えが同時に行われます。FDSのディスク操作などと重なる場合は、R3を使うか **NES/SNES Turbo Toggle Exclusive** をOnにしてください。専用時の操作名は機種に応じて **NES Turbo Toggle** または **SNES Turbo Toggle** です。
 
 RetroArch標準の早送りを同時に使うと、コアへの呼び出し自体が速くなります。音声等速の確認時は標準の早送り、先読み、巻き戻しをオフにしてください。
 
-## 対応範囲と解析データ
+## スーパーファミコンの等速音声
+
+- Linux版で『ファイナルファンタジーV』日本版と『ロマンシング サ・ガ』日本版 Rev 1 を確認しました。初回は **Audio Auto Analysis** と **Normal Speed Audio** をOnにしてゲームを始め、音楽が流れるまで進めてください。FFVはタイトルの演出中に無音の時間があります。
+- メインCPUとの通信を観察し、ポート0で命令を受領確認する方式を検出します。楽曲・音色の連続転送や短い命令の応答を確認し、複製したSPC700・DSPの出力、プログラムカウンタ、音声RAMをゲーム側と等速で照合します。音声が出ているバッファで約0.25秒分の一致を確認すると、セーブ先の `TurboAudio/<ROMのSHA-1>.zip` に通信方式を記録します。SNES用のZIPにはROMや楽曲、RAMの内容は含みません。
+- 倍速中もゲーム側のSPC700は通常どおりCPUに応答します。出力用SPC700には効果音などの命令を順に渡し、音楽を実時間で進めます。曲や音色の転送が完了した時点で音源の状態を取り込み直します。短い場面では曲が終わる前に次の曲へ移ります。
+- トグルで等速に戻った後も再生位置を維持します。ステート復元、リセット、適用のOffで複製を破棄し、再開時はゲーム側の音声状態から始めます。ステート内に保存されるのはゲーム側の再生位置です。
+- 未解析時や応答のタイムアウト時はゲーム側の音声を使います。全タイトルに共通の通信規約はありません。別方式のドライバ、連続ストリーミング、MSU-1、スーパーゲームボーイ、単体SPCファイルは今回の等速音声の対象外です。
+
+## NES・FDSの対応範囲と解析データ
 
 - 等速音声の対象は対応するNTSC版NES・FDSです。FDS版スーパーマリオなどは対象イメージを識別して内蔵設定を使います。FDSの汎用解析はありません。
 - 対象のiNES形式のNROM、MMC1、MMC3、VRC2c、VRC4、VRC6bでは、プレイ中に自動で音声処理を記録し、別のエミュレーターで2・3・4倍速を検証します。手動解析の操作はありません。初回は曲の鳴る場面をしばらくプレイしてください。ゲームによっては設定が作成されません。
@@ -92,6 +100,13 @@ g++ -std=c++17 -O2 -ILibretro Libretro/tests/goemon2_audio.cpp -L. -l:mesen2_tur
 ```sh
 g++ -std=c++17 -O2 -ILibretro Libretro/tests/madara_audio.cpp -L. -l:mesen2_turbo_libretro.so -Wl,-rpath,'$ORIGIN' -o madara_audio
 ./madara_audio /path/to/madara.nes "$(mktemp -d)/madara"
+```
+
+SNESのテストには日本版FFVとロマンシング サ・ガ Rev 1を指定します。解析ZIPの作成・再読込、等速と5倍率の音声スペクトル、同じゲームフレーム数でのステート一致、メニュー効果音、トグルの兼用・排他、画面比率を検査します。`--battle` を付けるとFFVのオープニングから最初のゴブリン戦まで進めて曲変更時の音声出力を確認します。
+
+```sh
+g++ -std=c++17 -O2 -ILibretro Libretro/tests/snes_turbo_audio.cpp -L. -l:mesen2_turbo_libretro.so -Wl,-rpath,'$ORIGIN' -o snes_turbo_audio
+./snes_turbo_audio /path/to/ff5.sfc /path/to/rs1-rev1.sfc "$(mktemp -d)/snes" --battle
 ```
 
 ## Windows版のビルドとテスト

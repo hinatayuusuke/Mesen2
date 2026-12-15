@@ -14,8 +14,10 @@ Dsp::Dsp(Emulator* emu, SnesConsole* console, Spc* spc)
 	_spc = spc;
 
 	memset(_state.Regs, 0, 0x80);
-	console->InitializeRam(_state.ExternalRegs, 0x80);
-	_emu->RegisterMemory(MemoryType::SpcDspRegisters, _state.ExternalRegs, 0x80);
+	if(!spc->IsIsolated()) {
+		console->InitializeRam(_state.ExternalRegs, 0x80);
+		_emu->RegisterMemory(MemoryType::SpcDspRegisters, _state.ExternalRegs, 0x80);
+	}
 
 	for(int i = 0; i < 8; i++) {
 		_voices[i].Init(i, spc, this, _state.Regs + (i * 0x10), &_emu->GetSettings()->GetSnesConfig());
@@ -25,6 +27,17 @@ Dsp::Dsp(Emulator* emu, SnesConsole* console, Spc* spc)
 	_state.EchoRingBufferAddress = ReadReg(DspGlobalRegs::EchoRingBufferAddress);
 
 	Reset();
+}
+
+void Dsp::CopyPlaybackState(const Dsp& source)
+{
+	_state = source._state;
+	for(int i = 0; i < 8; ++i) {
+		_voices[i] = source._voices[i];
+		// Rebind every copied voice to the private registers and echo RAM.
+		_voices[i].Init(i, _spc, this, _state.Regs + i * 0x10, &_emu->GetSettings()->GetSnesConfig());
+	}
+	// Preserve the samples already mixed up to this transfer boundary.
 }
 
 void Dsp::LoadSpcFileRegs(uint8_t* regs)

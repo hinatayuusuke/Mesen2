@@ -28,6 +28,7 @@
 
 #include "../Core/NES/NesConsole.h"
 #include "../Core/SNES/SnesConsole.h"
+#include "../Core/SNES/Spc.h"
 #include "../Core/Gameboy/Gameboy.h"
 #include "../Core/GBA/GbaConsole.h"
 #include "../Core/PCE/PceConsole.h"
@@ -252,6 +253,7 @@ static void RestorePceFirmwareStub(const string& createdPath, const string& back
 static std::shared_ptr<LibretroKeyManager> _keyManager;
 static std::unique_ptr<LibretroMessageManager> _message_manager;
 static NesTurbo _turbo;
+static bool _turboAnalysis = true;
 static bool _compensated = false;
 static constexpr const char* TurboEnabled = "mesen2_turbo_enabled";
 static constexpr const char* TurboMultiplier = "mesen2_turbo_multiplier";
@@ -316,7 +318,7 @@ static void logSgbDebugf(const char* fmt, ...)
 static bool _geometryDirty = false;
 static VideoConfig _lastVideoConfig = {};
 static OverscanDimensions _lastOverscan = {};
-static bool _nesPixelPerfect = false;
+static bool _pixelPerfect = false;
 
 // Small audio device implementation that forwards audio from the core's
 // SoundMixer to libretro's audio callback (_audioSampleBatch).
@@ -349,11 +351,15 @@ public:
 		}
 
 		// Forward frames (bufferSize is frame count)
-		if(_turbo.Speed() > 100 && _console && _console->GetConsoleType() == ConsoleType::Nes) {
-			bool compensated = static_cast<NesConsole*>(_console.get())->UsesNesTurboAudio();
+		if(_turbo.Speed() > 100 && _console &&
+			(_console->GetConsoleType() == ConsoleType::Nes || _console->GetConsoleType() == ConsoleType::Snes)) {
+			bool snes = _console->GetConsoleType() == ConsoleType::Snes;
+			bool compensated = snes ? static_cast<SnesConsole*>(_console.get())->GetSpc()->UsesTurboAudio() :
+				static_cast<NesConsole*>(_console.get())->UsesNesTurboAudio();
 			if(compensated != _compensated) {
 				_compensated = compensated;
-				if(logCallback) logCallback(RETRO_LOG_INFO, "%s", compensated ? "NES Turbo: normal-speed driver active.\n" : "NES Turbo: native audio fallback.\n");
+				if(logCallback) logCallback(RETRO_LOG_INFO, "%s Turbo: %s\n", snes ? "SNES" : "NES",
+					compensated ? "normal-speed driver active." : "native audio fallback.");
 			}
 			_turbo.Append(outPtr, bufferSize, compensated);
 		} else {
@@ -539,7 +545,9 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 		}
 
 		if(consoleType == ConsoleType::Snes) {
-			return matches(MesenAudioSampleRate) || matches(MesenControllerTurboSpeed) || matches(MesenOverscanLeft) ||
+			return matches(TurboEnabled) || matches(TurboMultiplier) || matches(TurboButton) ||
+				matches(TurboExclusive) || matches(TurboAnalysis) || matches(TurboNormalAudio) ||
+				matches(MesenAspectRatio) || matches(MesenAudioSampleRate) || matches(MesenControllerTurboSpeed) || matches(MesenOverscanLeft) ||
 				matches(MesenOverscanRight) || matches(MesenOverscanTop) || matches(MesenOverscanBottom) || matches(MesenSnesColorCorrection) ||
 				matches(MesenGameboyModel) ||
 				matches(MesenSnesHighResBlendMode) || matches(MesenSnesDeinterlaceMode) || matches(MesenSnesHideBgLayer1) ||
@@ -767,20 +775,20 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 		// Core Options v2: Definitions
 		static const retro_core_option_v2_definition option_defs[] = {
 			// System category
-			{ TurboEnabled, "System - NES Turbo", "NES Turbo", "Enable the speed toggle and the selected NES Turbo audio features. Disable to return to normal speed and release the toggle button.", NULL, "system",
+			{ TurboEnabled, "System - NES/SNES Turbo", "NES/SNES Turbo", "Enable the speed toggle and the selected NES/SNES Turbo audio features. Disable to return to normal speed and release the toggle button.", NULL, "system",
 				{{ "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL }}, "enabled" },
-			{ TurboMultiplier, "System - NES Turbo Speed", "NES Turbo Speed", "Game speed while the toggle is active.", NULL, "system",
+			{ TurboMultiplier, "System - NES/SNES Turbo Speed", "NES/SNES Turbo Speed", "Game speed while the toggle is active.", NULL, "system",
 				{{ "100", "1x" }, { "150", "1.5x" }, { "200", "2x" }, { "250", "2.5x" }, { "300", "3x" }, { "400", "4x" }, { NULL, NULL }}, "200" },
 			{ TurboAnalysis, "Audio - Audio Auto Analysis", "Audio Auto Analysis",
-				"Automatically analyze supported NES games and save or extend verified profiles. Turn off to keep saved profiles unchanged.", NULL, "audio",
+				"Automatically analyze supported NES and SNES games and save or extend verified profiles. Turn off to keep saved profiles unchanged.", NULL, "audio",
 				{{ "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL }}, "enabled" },
 			{ TurboNormalAudio, "Audio - Normal Speed Audio", "Normal Speed Audio",
-				"Use built-in and saved profiles to keep audio at normal speed during NES Turbo. Turn off to speed up audio with the game.", NULL, "audio",
+				"Use built-in and saved profiles to keep audio at normal speed during NES/SNES Turbo. Turn off to speed up audio with the game.", NULL, "audio",
 				{{ "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL }}, "enabled" },
-			{ TurboExclusive, "Input - NES Turbo Toggle Exclusive", "NES Turbo Toggle Exclusive",
+			{ TurboExclusive, "Input - NES/SNES Turbo Toggle Exclusive", "NES/SNES Turbo Toggle Exclusive",
 				"Off keeps the button's original action, including FDS disk controls. On reserves it for speed changes.", NULL, "input",
 				{{ "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL }}, "disabled" },
-			{ TurboButton, "Input - NES Turbo Toggle", "NES Turbo Toggle", "Select the Port 1 RetroPad button that toggles game speed. Remap the physical button under Controls.", NULL, "input",
+			{ TurboButton, "Input - NES/SNES Turbo Toggle", "NES/SNES Turbo Toggle", "Select the Port 1 RetroPad button that toggles game speed. Remap the physical button under Controls.", NULL, "input",
 				{{ "R3", NULL }, { "L3", NULL }, { "R2", NULL }, { "L2", NULL }, { "R", NULL }, { "L", NULL },
 				 { "X", NULL }, { "Y", NULL }, { "A", NULL }, { "B", NULL }, { "Select", NULL }, { "Start", NULL },
 				 { "Up", NULL }, { "Down", NULL }, { "Left", NULL }, { "Right", NULL }, { NULL, NULL }}, "R3" },
@@ -836,7 +844,7 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 				{{ "None", "None" }, { "4px", "4px" }, { "8px", "8px" }, { "12px", "12px" }, { "16px", "16px" }, { NULL, NULL }},
 				"None" },
 			{ MesenAspectRatio, "Video - Aspect Ratio", "Aspect Ratio",
-				"Auto keeps the original NES/FDS display ratio. Pixel Perfect uses square source pixels after overscan cropping. Set RetroArch's aspect ratio to Core Provided.", NULL, "video",
+				"Auto keeps the original NES/FDS or SNES display ratio. Pixel Perfect uses square source pixels after overscan cropping. Set RetroArch's aspect ratio to Core Provided.", NULL, "video",
 				{{ "auto", "Auto" }, { "pixel_perfect", "Pixel Perfect" }, { NULL, NULL }},
 				"auto" },
 /*			{ MesenScreenRotation, "Video - Screen Rotation", "Screen Rotation", "Rotate screen display", NULL, "video",
@@ -1375,7 +1383,8 @@ void libretro_probe_inputs(const char* tag)
 		}
 		_turbo.Exclusive = readVariable(TurboExclusive, var) && std::strcmp(var.value, "enabled") == 0;
 		const bool analyze = !readVariable(TurboAnalysis, var) || std::strcmp(var.value, "disabled") != 0;
-		_emu->SetNesAutoAudio(_turbo.Enabled && analyze);
+		_turboAnalysis = _turbo.Enabled && analyze;
+		_emu->SetNesAutoAudio(_turboAnalysis);
 
 		const bool playback = _turbo.Enabled && (!readVariable(TurboNormalAudio, var) || std::strcmp(var.value, "disabled") != 0);
 		if(playback != _turbo.NormalSpeedAudio) {
@@ -1762,10 +1771,11 @@ void libretro_probe_inputs(const char* tag)
 		}
 
 		const bool pixelPerfect = readVariable(MesenAspectRatio, var) && std::strcmp(var.value, "pixel_perfect") == 0;
-		if(GetCurrentConsoleType() == ConsoleType::Nes && (_nesPixelPerfect != pixelPerfect || wasRaw != _videoFilterRaw)) {
+		if((GetCurrentConsoleType() == ConsoleType::Nes || GetCurrentConsoleType() == ConsoleType::Snes) &&
+			(_pixelPerfect != pixelPerfect || wasRaw != _videoFilterRaw)) {
 			_geometryDirty = true;
 		}
-		_nesPixelPerfect = pixelPerfect;
+		_pixelPerfect = pixelPerfect;
 
 /*
 		// Screen Rotation
@@ -2015,15 +2025,20 @@ void libretro_probe_inputs(const char* tag)
 
 		if(_emu && _emu->GetConsole()) {
 			auto consoleIf = _emu->GetConsole();
-			if(consoleIf->GetConsoleType() == ConsoleType::Nes && _keyManager) {
-				static_cast<NesConsole*>(consoleIf.get())->SetTurboAudioPlayback(_turbo.NormalSpeedAudio);
-				bool down = _keyManager->BeginNesFrame(_turbo.Button, _turbo.Enabled && _turbo.Exclusive);
+			bool snes = consoleIf->GetConsoleType() == ConsoleType::Snes;
+			if((snes || consoleIf->GetConsoleType() == ConsoleType::Nes) && _keyManager) {
+				if(!snes) static_cast<NesConsole*>(consoleIf.get())->SetTurboAudioPlayback(_turbo.NormalSpeedAudio);
+				bool down = _keyManager->BeginTurboFrame(_turbo.Button, _turbo.Enabled && _turbo.Exclusive);
 				unsigned oldSpeed = _turbo.Speed();
 				unsigned frames = _turbo.Advance(down, _audioSampleRate);
 				_emu->GetSettings()->GetEmulationConfig().EmulationSpeed = _turbo.Speed();
+				if(snes) {
+					static_cast<SnesConsole*>(consoleIf.get())->GetSpc()->ConfigureTurbo(
+						_turbo.Speed(), _turboAnalysis, _turbo.NormalSpeedAudio);
+				}
 				if(oldSpeed != _turbo.Speed()) {
 					_compensated = false;
-					string text = "NES Turbo " + std::to_string(_turbo.Speed()) + "%";
+					string text = (snes ? "SNES Turbo " : "NES Turbo ") + std::to_string(_turbo.Speed()) + "%";
 					retro_message message = { text.c_str(), 90 };
 					env_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 				}
@@ -2031,7 +2046,7 @@ void libretro_probe_inputs(const char* tag)
 					consoleIf->RunFrame();
 					_emu->OnBeforeSendFrame();
 				}
-				_keyManager->EndNesFrame();
+				_keyManager->EndTurboFrame();
 				if(_turbo.Speed() > 100) {
 					_turbo.Flush(_audioSampleBatch, consoleIf->GetFps());
 				}
@@ -2424,15 +2439,16 @@ void libretro_probe_inputs(const char* tag)
 				break;
 		}
 
-		if(consoleType == ConsoleType::Nes && _turbo.Enabled) {
+		if((consoleType == ConsoleType::Nes || consoleType == ConsoleType::Snes) && _turbo.Enabled) {
+			const char* label = consoleType == ConsoleType::Snes ? "SNES Turbo Toggle" : "NES Turbo Toggle";
 			auto button = std::find_if(desc.begin(), desc.end(), [](const retro_input_descriptor& d) {
 				return d.port == 0 && d.id == _turbo.Button;
 			});
 			// Shared buttons keep their existing RetroArch remap labels.
 			if(button == desc.end()) {
-				addDesc(0, _turbo.Button, "NES Turbo Toggle");
+				addDesc(0, _turbo.Button, label);
 			} else if(_turbo.Exclusive) {
-				button->description = "NES Turbo Toggle";
+				button->description = label;
 			}
 		}
 
@@ -3311,7 +3327,7 @@ void libretro_probe_inputs(const char* tag)
 				geometry.base_width = frame.Width - crop.Left - crop.Right;
 				geometry.base_height = frame.Height - crop.Top - crop.Bottom;
 			}
-			if(_nesPixelPerfect) {
+			if(_pixelPerfect) {
 				nesAspect = static_cast<float>(geometry.base_width) / geometry.base_height;
 			}
 
@@ -3329,6 +3345,15 @@ void libretro_probe_inputs(const char* tag)
 				geometry.base_width = size.Width;
 				geometry.base_height = size.Height;
 			}
+		} else if(_console && _console->GetConsoleType() == ConsoleType::Snes && _pixelPerfect) {
+			// SNES high resolution doubles both axes and the overscan crop.
+			auto frame = _console->GetPpuFrame();
+			auto crop = _emu->GetSettings()->GetOverscan();
+			unsigned scale = frame.Width == 512 || _emu->GetSettings()->GetSnesConfig().ForceFixedResolution ? 2 : 1;
+			if(crop.Left + crop.Right < 256 && crop.Top + crop.Bottom < 239) {
+				geometry.base_width = (256 - crop.Left - crop.Right) * scale;
+				geometry.base_height = (239 - crop.Top - crop.Bottom) * scale;
+			}
 		} else if(_emu && _emu->GetVideoDecoder()) {
 			auto size = _emu->GetVideoDecoder()->GetFrameInfo();
 			geometry.base_width = size.Width;
@@ -3340,7 +3365,9 @@ void libretro_probe_inputs(const char* tag)
 			ConsoleType type = _console->GetConsoleType();
 			switch(type) {
 				case ConsoleType::Nes: system_ar = nesAspect; break;
-				case ConsoleType::Snes: system_ar = 64.0f / 49.0f; break;
+				case ConsoleType::Snes:
+					system_ar = _pixelPerfect ? float(geometry.base_width) / geometry.base_height : 64.0f / 49.0f;
+					break;
 				case ConsoleType::Gameboy: system_ar = 10.0f / 9.0f; break;
 				case ConsoleType::Gba: system_ar = 3.0f / 2.0f; break;
 				case ConsoleType::PcEngine: system_ar = 4.0f / 3.0f; break;

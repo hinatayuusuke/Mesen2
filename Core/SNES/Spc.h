@@ -18,6 +18,7 @@ class Emulator;
 class SnesMemoryManager;
 class SpcFileData;
 class Dsp;
+class SnesTurboAudio;
 struct AddressInfo;
 
 class Spc : public ISerializable
@@ -35,6 +36,12 @@ private:
 	SnesConsole* _console = nullptr;
 	SnesMemoryManager* _memoryManager = nullptr;
 	unique_ptr<Dsp> _dsp;
+#ifndef DUMMYSPC
+	friend class SnesTurboAudio;
+	unique_ptr<SnesTurboAudio> _turbo;
+	bool _isolated = false;
+	void RunTo(uint64_t cycle);
+#endif
 
 	double _clockRatio = 0.0;
 
@@ -344,7 +351,12 @@ private:
 	void ExitExecLoop();
 
 public:
-	Spc(SnesConsole* console);
+	Spc(SnesConsole* console, bool isolated = false);
+#ifndef DUMMYSPC
+	bool IsIsolated() const { return _isolated; }
+	void ConfigureTurbo(unsigned speed, bool analyze, bool playback);
+	bool UsesTurboAudio() const;
+#endif
 	virtual ~Spc();
 
 	void SetSpcState(bool enabled);

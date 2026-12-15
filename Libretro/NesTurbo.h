@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <vector>
 
-// One frontend frame can cover several NES frames. Keep time in hundredths
+// One frontend frame can cover several NES or SNES frames. Keep time in hundredths
 // and round cumulative game time up, so the sound driver can finish its tick.
 class NesTurbo
 {
@@ -65,7 +65,7 @@ public:
 	void Append(const int16_t* samples, size_t frames, bool compensated)
 	{
 		if(compensated) {
-			// The isolated APU already produced real-time stereo PCM.
+			// The isolated APU or SPC already produced real-time stereo PCM.
 			_pcm.insert(_pcm.end(), samples, samples + frames * 2);
 			_weight = 0;
 			_left = _right = 0;
