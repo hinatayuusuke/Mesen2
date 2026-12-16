@@ -11,21 +11,30 @@ namespace
 	constexpr uint64_t TicksPerSecond = Spc::SpcSampleRate * 64;
 	constexpr uint64_t CommandTimeout = TicksPerSecond / 3;
 	constexpr uint64_t UploadTimeout = 4 * TicksPerSecond;
+
+	bool ChunAcknowledged(const SpcState& state)
+	{
+		return (state.OutputReg[0] >> 7) == (state.NewCpuRegs[0] & 1);
+	}
 }
 
 SnesTurboAudio::SnesTurboAudio(Spc& live, string hash) : _live(live), _hash(std::move(hash))
 {
 	NesTurboAudioStorage storage(_hash);
 	_generation = storage.Generation();
-	_verified = storage.IsValid() && storage.Profile() == Profile();
+	if(storage.IsValid()) {
+		if(storage.Profile() == Profile(Protocol::Chun)) _protocol = Protocol::Chun;
+		_verified = storage.Profile() == Profile(_protocol);
+	}
 }
 
 SnesTurboAudio::~SnesTurboAudio() = default;
 
-string SnesTurboAudio::Profile() const
+string SnesTurboAudio::Profile(Protocol protocol) const
 {
 	// Store the validated protocol, never SPC RAM, music or save data.
-	return "MesenSnesTurboAudio1\n" + _hash + "\nEchoPort0 WordPorts23 ReleaseZero\n";
+	return "MesenSnesTurboAudio1\n" + _hash + (protocol == Protocol::Chun ?
+		"\nChun ToggleBit0 AckBit7 Triples123\n" : "\nEchoPort0 WordPorts23 ReleaseZero\n");
 }
 
 void SnesTurboAudio::Configure(unsigned speed, bool analyze, bool playback)
@@ -41,7 +50,7 @@ void SnesTurboAudio::Configure(unsigned speed, bool analyze, bool playback)
 	if(_active && !playback) Stop();
 	// Once started, keep the same song position on returning to 1x.
 	if(!_player && _verified && playback && speed > 100 && !_live._state.RomEnabled &&
-		!_upload && !_pending.Id && !_written && !_unsupported) {
+		!_upload && !_awaitLength && !_awaitAck && !_pending.Id && !_written && !_unsupported) {
 		Snapshot();
 		_active = true;
 	}
@@ -80,6 +89,70 @@ void SnesTurboAudio::Snapshot()
 	_matchedSamples = 0;
 }
 
+void SnesTurboAudio::Queue(const Command& command)
+{
+	if(!_active || _synchronize) return;
+	if(_commands.size() < 32) _commands.push_back(command);
+	else _unsupported = true;
+}
+
+void SnesTurboAudio::WriteChun(uint8_t mask, uint8_t value)
+{
+	const auto& state = _live._state;
+	const uint8_t* args = state.NewCpuRegs + 1;
+	const uint8_t ack = state.OutputReg[0];
+
+	// A strobe toggles bit 0, including for command zero. Bit 7 of the
+	// return port acknowledges the previous strobe. Other bits are status.
+	if(!mask && !value && !state.NewCpuRegs[0]) return;
+	if((value & 0x7E) || (value & 1) == (ack >> 7) || (mask != 2 && mask != 6 && mask != 0x0E)) {
+		_unsupported = true;
+		return;
+	}
+
+	if(value & 0x80) {
+		if(!_triples || mask != 0x0E) {
+			_unsupported = true;
+			return;
+		}
+		if(_analyze && !_verified && _dataWords < 16) ++_dataWords;
+		if(--_triples == 0) {
+			_upload = false;
+			_sawTransfer |= _dataWords >= 16;
+			_synchronize = true;
+		}
+		return;
+	}
+
+	// An asset request can hit the SPC cache. Only bit 6 set in its
+	// acknowledgement asks the CPU to follow with a byte count and data.
+	if(_awaitLength) {
+		_awaitLength = false;
+		if(ack & 0x40) {
+			if(mask != 6) {
+				_unsupported = true;
+				return;
+			}
+			unsigned length = args[0] | (unsigned(args[1]) << 8);
+			// The sender subtracts three until negative, including a final
+			// padded triple when the byte count is a multiple of three.
+			_triples = length / 3 + 1;
+			_upload = true;
+			_uploadStart = _lastWrite;
+			return;
+		}
+	}
+	if(mask == 6 && (args[0] == 0 || args[0] == 0x0B || args[0] == 0x10 || args[0] == 0x13)) {
+		_awaitLength = true;
+		return;
+	}
+	// The live CPU polls effect completion in tight loops. Its answer
+	// always comes from the live SPC and never belongs in the sound queue.
+	if(args[0] == 0x09) return;
+	_awaitAck = true;
+	Queue({ args[0], { args[0], args[1], args[2] } });
+}
+
 void SnesTurboAudio::Write(uint8_t port, uint8_t value)
 {
 	_lastWrite = _live._state.Cycle;
@@ -92,6 +165,26 @@ void SnesTurboAudio::Write(uint8_t port, uint8_t value)
 	const uint8_t ack = state.OutputReg[0];
 	const uint8_t mask = _written;
 	_written = 0;
+
+	// The resident driver identifies itself at IPL handoff. Match the
+	// actual bidirectional signature, not a title or a CPU code address.
+	bool handoff = !value && mask == 0x0E && !memcmp(state.NewCpuRegs, "Chun", 4) && !memcmp(state.OutputReg, "SOFT", 4);
+	// A state loaded after boot still has the last two signature bytes.
+	// Require the packet shape and phase, then verify subsequent replies.
+	bool late = !_verified && _analyze && _protocol == Protocol::Echo && !state.RomEnabled &&
+		mask == 0x0E && value <= 1 && value != (ack >> 7) && !memcmp(state.OutputReg + 2, "FT", 2);
+	if(handoff || late) {
+		if(!_verified) _protocol = Protocol::Chun;
+		_pending = {};
+		_upload = _synchronize = _unsupported = _awaitLength = _awaitAck = false;
+		_triples = _dataWords = _echoes = 0;
+		_sawTransfer = false;
+		if(handoff) return;
+	}
+	if(_protocol == Protocol::Chun) {
+		if(!state.RomEnabled) WriteChun(mask, value);
+		return;
+	}
 
 	// Music and sample transfers send consecutive word tokens. Token
 	// zero can occur in the middle of the data, so require the explicit
@@ -127,11 +220,8 @@ void SnesTurboAudio::Write(uint8_t port, uint8_t value)
 			_unsupported = true;
 		} else {
 			if(_analyze && !_verified && _echoes < 2) ++_echoes;
-			if(_active && !_synchronize) {
-				_pending.ClearArgument = mask == 2;
-				if(_commands.size() < 32) _commands.push_back(_pending);
-				else _unsupported = true;
-			}
+			_pending.ClearArgument = mask == 2;
+			Queue(_pending);
 		}
 		_pending = {};
 	} else if(mask) {
@@ -163,7 +253,7 @@ void SnesTurboAudio::Verify()
 	_verified = true;
 	NesTurboAudioSaveOptions options;
 	options.ExpectedHash = &_generation;
-	if(NesTurboAudioStorage(_hash).Save(Profile(), {}, options).empty()) {
+	if(NesTurboAudioStorage(_hash).Save(Profile(_protocol), {}, options).empty()) {
 		MessageManager::Log("[SNES Turbo] Could not save audio profile");
 	} else {
 		MessageManager::DisplayMessage("SNES Turbo", "Normal-speed audio profile ready");
@@ -184,16 +274,24 @@ bool SnesTurboAudio::Advance(uint64_t target)
 		auto& cmd = _commands.front();
 		if(_phase == Phase::Ready) {
 			_phaseStart = state.Cycle;
+			_phase = Phase::WaitIdle;
+		}
+		// A snapshot can contain a live strobe still in flight. Polls and
+		// uploads can change the two phases independently, so generate each
+		// new edge from the playback SPC's own acknowledgement.
+		const bool chun = _protocol == Protocol::Chun;
+		if(_phase == Phase::WaitIdle && (!chun || ChunAcknowledged(state))) {
 			for(int i = 0; i < 3; ++i) setPort(i + 1, cmd.Args[i]);
-			setPort(0, cmd.Id);
+			setPort(0, chun ? (state.OutputReg[0] >> 7) ^ 1 : cmd.Id);
 			_phase = Phase::Acknowledge;
 		}
-		if(_phase == Phase::Acknowledge && state.OutputReg[0] == cmd.Id) {
+		if(!chun && _phase == Phase::Acknowledge && state.OutputReg[0] == cmd.Id) {
 			if(cmd.ClearArgument) setPort(1, 0);
 			setPort(0, 0);
 			_phase = Phase::Release;
 		}
-		if(_phase == Phase::Release && !state.OutputReg[0]) {
+		if((chun && _phase == Phase::Acknowledge && ChunAcknowledged(state)) ||
+			(!chun && _phase == Phase::Release && !state.OutputReg[0])) {
 			_commands.pop_front();
 			_phase = Phase::Ready;
 			continue;
@@ -209,10 +307,16 @@ Dsp* SnesTurboAudio::FinishBuffer()
 {
 	auto* native = _live._dsp.get();
 	uint64_t now = _live._state.Cycle;
+	if(_protocol == Protocol::Chun && ChunAcknowledged(_live._state)) {
+		if(_awaitAck && _analyze && !_verified && _echoes < 2) ++_echoes;
+		_awaitAck = false;
+		if(!(_live._state.OutputReg[0] & 0x40)) _awaitLength = false;
+	}
 	if((_upload && now - _uploadStart > UploadTimeout) ||
-		((_pending.Id || _written || _upload) && now - _lastWrite > CommandTimeout)) {
+		((_pending.Id || _written || _upload || _awaitLength || _awaitAck) && now - _lastWrite > CommandTimeout)) {
 		_pending = {};
-		_written = _token = _dataWords = 0;
+		_written = _token = _dataWords = _triples = 0;
+		_awaitLength = _awaitAck = false;
 		_upload = false;
 		_unsupported = true;
 	}
@@ -228,12 +332,13 @@ Dsp* SnesTurboAudio::FinishBuffer()
 		if(Advance(_target)) {
 			// Finish this buffer with the old song. At the transfer boundary
 			// adopt the new instruments and driver for the next buffer.
-			if(_synchronize) Snapshot();
+			if(_synchronize && (_protocol == Protocol::Echo || (!_upload && !_awaitLength && !_written))) Snapshot();
 			_wrote = false;
 			return _player->_dsp.get();
 		}
 		Stop();
-	} else if(!_verified && _analyze && !_upload && !_pending.Id && !_written && (_sawTransfer || _echoes >= 2)) {
+	} else if(!_verified && _analyze && !_upload && !_awaitLength && !_awaitAck && !_pending.Id && !_written &&
+		(_sawTransfer || _echoes >= 2)) {
 		Verify();
 	} else if(_player) {
 		// Do not compare across an incomplete command or upload.
