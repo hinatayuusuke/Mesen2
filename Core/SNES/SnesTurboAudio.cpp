@@ -19,6 +19,16 @@ namespace
 		return state.RomEnabled && state.PC < 0xFFC0 && state.OutputReg[2] == 0x61 && state.OutputReg[3] == 0x74;
 	}
 
+	bool ToggleReady(const SpcState& state)
+	{
+		return !state.RomEnabled && state.OutputReg[2] == 0x68 && state.OutputReg[3] == 0x09;
+	}
+
+	bool ToggleLoading(const SpcState& state)
+	{
+		return !state.RomEnabled && state.OutputReg[2] == 0x65 && state.OutputReg[3] == 0x02;
+	}
+
 	bool DualEchoReady(const SpcState& state)
 	{
 		return !state.RomEnabled && !state.OutputReg[0] && !state.OutputReg[1] &&
@@ -36,7 +46,8 @@ SnesTurboAudio::SnesTurboAudio(Spc& live, string hash) : _live(live), _hash(std:
 	NesTurboAudioStorage storage(_hash);
 	_generation = storage.Generation();
 	if(storage.IsValid()) {
-		if(storage.Profile() == Profile(Protocol::DualEcho)) _protocol = Protocol::DualEcho;
+		if(storage.Profile() == Profile(Protocol::ToggleEcho)) _protocol = Protocol::ToggleEcho;
+		else if(storage.Profile() == Profile(Protocol::DualEcho)) _protocol = Protocol::DualEcho;
 		else if(storage.Profile() == Profile(Protocol::Counter8)) _protocol = Protocol::Counter8;
 		else if(storage.Profile() == Profile(Protocol::Echo7)) _protocol = Protocol::Echo7;
 		else if(storage.Profile() == Profile(Protocol::Chun)) _protocol = Protocol::Chun;
@@ -51,6 +62,7 @@ string SnesTurboAudio::Profile(Protocol protocol) const
 {
 	// Store the validated protocol, never SPC RAM, music or save data.
 	const string header = "MesenSnesTurboAudio1\n" + _hash + "\n";
+	if(protocol == Protocol::ToggleEcho) return header + "ToggleEcho Ports01 Load3E Ready6809\n";
 	if(protocol == Protocol::DualEcho) return header + "DualEcho Ports01 LoadF0 ReadyDDEE\n";
 	if(protocol == Protocol::Counter8) return header + "Counter8 Echo0 Words23 Triples123\n";
 	if(protocol == Protocol::Echo7) return header + "Echo7 Modes237 EndF0 AutoClear\n";
@@ -69,7 +81,7 @@ void SnesTurboAudio::Configure(unsigned speed, bool analyze, bool playback)
 	if(_speed != speed) _fraction = 0;
 	_speed = speed;
 	if(_analyze != analyze && !_verified) {
-		_echoes = _dataWords = 0;
+		_togglePending = _echoes = _dataWords = 0;
 		_sawTransfer = false;
 		Stop();
 	}
@@ -77,6 +89,7 @@ void SnesTurboAudio::Configure(unsigned speed, bool analyze, bool playback)
 	if(_active && !playback) Stop();
 	// Once started, keep the same song position on returning to 1x.
 	if(!_player && _verified && playback && speed > 100 && DriverReady() &&
+		(_protocol != Protocol::ToggleEcho || ToggleReady(_live._state)) &&
 		!_upload && !_awaitLength && !_awaitAck && !_pending.Id && !_written && !_unsupported) {
 		Snapshot();
 		_active = true;
@@ -261,6 +274,49 @@ void SnesTurboAudio::WriteEcho7(uint8_t mask, uint8_t value)
 	Queue({ value, { in[1], in[2], in[3] }, false, 0, mask });
 }
 
+void SnesTurboAudio::WriteToggleEcho(uint8_t port, uint8_t value)
+{
+	const auto& state = _live._state;
+	if(state.RomEnabled) return;
+	const bool loading = ToggleLoading(state);
+	const bool edge = ((value ^ state.OutputReg[port]) & 0x80) != 0;
+	// The loader changes the signature on ports 2/3. Recognize it even
+	// after a mid-transfer restore, when the initial 3E/BE was missed.
+	if(!_upload && (loading || (!port && ToggleReady(state) && edge && (value & 0x7F) == 0x3E))) {
+		_upload = true;
+		_uploadStart = _lastWrite;
+		_togglePending = _written = _dataWords = 0;
+	}
+	if(port >= 2) {
+		_written |= 1 << port;
+		return;
+	}
+	const auto* in = state.NewCpuRegs;
+	if(_upload) {
+		if(!port && loading && edge && state.OutputReg[0] == in[0]) {
+			// Address and data words alternate bit 7. Only 01/81 in
+			// loader mode ends the transfer, including short blocks.
+			if((value & 0x7F) == 1) {
+				_sawTransfer |= _dataWords >= 16;
+				_upload = false;
+				_synchronize = true;
+			} else if(_written == 0x0C && !(value & 0x3F) && _dataWords < 16) {
+				++_dataWords;
+			}
+		}
+		_written = 0;
+		return;
+	}
+
+	// Each port toggles bit 7 independently and echoes the entire byte.
+	// In particular, 80 followed by 00 plays the same effect twice.
+	if(ToggleReady(state) && edge) {
+		if(_analyze && !_verified) _togglePending |= 1 << port;
+		Queue({ value, { 0, in[2], in[3] }, false, port, _written });
+	}
+	_written = 0;
+}
+
 void SnesTurboAudio::WriteDualEcho(uint8_t port, uint8_t value)
 {
 	const auto& state = _live._state;
@@ -365,8 +421,10 @@ void SnesTurboAudio::Write(uint8_t port, uint8_t value)
 		bool repeat = port == 1 && !value && state.NewCpuRegs[1] &&
 			state.OutputReg[1] == state.NewCpuRegs[1] && state.OutputReg[0] == state.OutputReg[1] &&
 			!state.NewCpuRegs[0] && state.OutputReg[3] == 1;
-		if(ready || repeat) {
-			_protocol = Protocol::DualEcho;
+		bool toggle = port < 2 && (ToggleReady(state) || (!port && ToggleLoading(state))) &&
+			((value ^ state.OutputReg[port]) & 0x80);
+		if(ready || repeat || toggle) {
+			_protocol = toggle ? Protocol::ToggleEcho : Protocol::DualEcho;
 			_pending = {};
 			_upload = _synchronize = _unsupported = false;
 			_sawTransfer = ready;
@@ -379,6 +437,10 @@ void SnesTurboAudio::Write(uint8_t port, uint8_t value)
 	}
 	_lastWrite = state.Cycle;
 	_wrote = true;
+	if(_protocol == Protocol::ToggleEcho) {
+		WriteToggleEcho(port, value);
+		return;
+	}
 	// A cleared input latch and BB AA AA identify the loader handoff.
 	// After a state load, a confirmed retry also identifies the driver.
 	// Still require a transfer or distinct replies and the PCM/RAM check.
@@ -555,17 +617,21 @@ bool SnesTurboAudio::Advance(uint64_t target)
 		const bool chun = _protocol == Protocol::Chun;
 		const bool counter = _protocol == Protocol::Counter8;
 		const bool dual = _protocol == Protocol::DualEcho;
-		if(inverted || autoClear || counter || dual) {
+		const bool toggle = _protocol == Protocol::ToggleEcho;
+		if(inverted || autoClear || counter || dual || toggle) {
 			// A snapshot can still have a command in flight. Wait for the
 			// previous counter echo or the Echo7 driver's cleared latch.
 			if(_phase == Phase::WaitIdle && (!autoClear || !state.NewCpuRegs[0]) &&
-				(!counter || cmd.Id == uint8_t(state.OutputReg[0] + 1))) {
+				(!counter || cmd.Id == uint8_t(state.OutputReg[0] + 1)) &&
+				(!toggle || (ToggleReady(state) && state.OutputReg[cmd.Port] == state.NewCpuRegs[cmd.Port]))) {
 				for(int i = 1; i <= 3; ++i) {
 					if(cmd.ArgumentMask & (1 << i)) setPort(i, cmd.Args[i - 1]);
 				}
 				// DualEcho keeps the previous reply latched even after
 				// release. Discard a stale match on the isolated SPC only.
 				if(dual && cmd.Id && state.OutputReg[cmd.Port] == cmd.Id) state.OutputReg[cmd.Port] = 0;
+				// Generate the edge from this SPC's own last reply.
+				if(toggle) cmd.Id = (cmd.Id & 0x7F) | ((state.OutputReg[cmd.Port] ^ 0x80) & 0x80);
 				setPort(cmd.Port, cmd.Id);
 				_phase = Phase::Acknowledge;
 			}
@@ -586,7 +652,7 @@ bool SnesTurboAudio::Advance(uint64_t target)
 			_phase = Phase::Release;
 		}
 		if((dual && (!cmd.Id || state.OutputReg[cmd.Port] == cmd.Id)) ||
-			(counter && _phase == Phase::Acknowledge && state.OutputReg[0] == cmd.Id) ||
+			((counter || toggle) && _phase == Phase::Acknowledge && state.OutputReg[cmd.Port] == cmd.Id) ||
 			(autoClear && _phase == Phase::Acknowledge && !state.NewCpuRegs[0]) ||
 			(inverted && state.OutputReg[cmd.Port] == (cmd.Id ^ 0x80)) ||
 			(chun && _phase == Phase::Acknowledge && ChunAcknowledged(state)) ||
@@ -606,6 +672,14 @@ Dsp* SnesTurboAudio::FinishBuffer()
 {
 	auto* native = _live._dsp.get();
 	uint64_t now = _live._state.Cycle;
+	if(_togglePending && ToggleReady(_live._state)) {
+		for(int port = 0; port < 2; ++port) {
+			if((_togglePending & (1 << port)) && _live._state.OutputReg[port] == _live._state.NewCpuRegs[port]) {
+				_togglePending &= ~(1 << port);
+				if(_echoes < 2) ++_echoes;
+			}
+		}
+	}
 	if(_protocol == Protocol::Counter8 && !_verified) {
 		_sawTransfer = _dataWords >= 16 && _live._state.OutputReg[0] == _token;
 	}
@@ -640,7 +714,7 @@ Dsp* SnesTurboAudio::FinishBuffer()
 		}
 		Stop();
 	} else if(!_verified && _analyze && !_upload && !_awaitLength && !_awaitAck && !_pending.Id && !_written &&
-		(_sawTransfer || _echoes >= 2) &&
+		!_togglePending && (_sawTransfer || _echoes >= 2) &&
 		(_echoes || (_protocol != Protocol::InvertedEcho && _protocol != Protocol::DualEcho))) {
 		Verify();
 	} else if(_player) {

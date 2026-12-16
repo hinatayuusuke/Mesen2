@@ -27,7 +27,7 @@ private:
 		uint8_t Port = 0;
 		uint8_t ArgumentMask = 0;
 	};
-	enum class Protocol { Echo, Echo7, Chun, InvertedEcho, Counter8, DualEcho };
+	enum class Protocol { Echo, Echo7, Chun, InvertedEcho, Counter8, DualEcho, ToggleEcho };
 	enum class Phase { Ready, WaitIdle, Acknowledge, Release };
 
 	Spc& _live;
@@ -56,6 +56,7 @@ private:
 	bool _sawTransfer = false;
 	uint8_t _written = 0;
 	uint8_t _token = 0;
+	uint8_t _togglePending = 0;
 	Command _pending;
 	std::deque<Command> _commands;
 	Phase _phase = Phase::Ready;
@@ -68,6 +69,7 @@ private:
 	bool DriverReady() const;
 	void WriteCounter8(uint8_t mask, uint8_t value);
 	void WriteEcho7(uint8_t mask, uint8_t value);
+	void WriteToggleEcho(uint8_t port, uint8_t value);
 	void WriteDualEcho(uint8_t port, uint8_t value);
 	void WriteInverted(uint8_t port, uint8_t value);
 	void WriteChun(uint8_t mask, uint8_t value);
