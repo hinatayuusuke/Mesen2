@@ -347,12 +347,16 @@ void SnesTurboAudio::Write(uint8_t port, uint8_t value)
 	}
 	_token = value;
 	if(value) {
-		// Capture the latched arguments before the driver clears them.
-		if(!(mask & 2) || ack == value) {
+		// Some Echo drivers (Romancing Sa-Ga 2) send menu sounds on
+		// port 0 alone. Require an idle latch and the usual echo/release
+		// below. A partial argument packet is still invalid.
+		bool standalone = !mask && !state.RomEnabled && !state.NewCpuRegs[0] && !ack;
+		if((!standalone && !(mask & 2)) || ack == value) {
 			_unsupported = true;
 			return;
 		}
 		_pending.Id = value;
+		_pending.ArgumentMask = mask;
 		std::copy_n(state.NewCpuRegs + 1, 3, _pending.Args.begin());
 	} else if(_pending.Id) {
 		if(ack != _pending.Id || (mask && (mask != 2 || state.NewCpuRegs[1]))) {
@@ -431,7 +435,11 @@ bool SnesTurboAudio::Advance(uint64_t target)
 		} else if(_phase == Phase::WaitIdle && (!chun || ChunAcknowledged(state))) {
 			// Chun polls can change the two phases independently. Generate
 			// the next edge from the playback SPC's own acknowledgement.
-			for(int i = 0; i < 3; ++i) setPort(i + 1, cmd.Args[i]);
+			// Standalone Echo strobes must not overwrite the player's
+			// argument latches with stale bytes from the live SPC.
+			if(chun || cmd.ArgumentMask) {
+				for(int i = 0; i < 3; ++i) setPort(i + 1, cmd.Args[i]);
+			}
 			setPort(0, chun ? (state.OutputReg[0] >> 7) ^ 1 : cmd.Id);
 			_phase = Phase::Acknowledge;
 		}
