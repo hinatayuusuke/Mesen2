@@ -1,6 +1,8 @@
 #include "pch.h"
 #include "SNES/SnesTurboAudio.h"
 #include "SNES/Spc.h"
+#include "SNES/IkumSequencer.h"
+#include "SNES/SnesCpu.h"
 #include "SNES/DSP/Dsp.h"
 #include "NES/NesTurboAudioStorage.h"
 #include "Shared/MessageManager.h"
@@ -17,6 +19,13 @@ namespace
 	bool CounterSignature(const SpcState& state)
 	{
 		return state.RomEnabled && state.PC < 0xFFC0 && state.OutputReg[2] == 0x61 && state.OutputReg[3] == 0x74;
+	}
+
+	bool IkumReady(const SpcState& state)
+	{
+		return state.RomEnabled && state.PC < 0xFFC0 && (state.NewCpuRegs[0] & 0x7F) == 2 &&
+			state.OutputReg[0] == state.NewCpuRegs[0] && state.OutputReg[1] == 0xBB &&
+			!state.OutputReg[2] && !state.OutputReg[3];
 	}
 
 	bool ToggleReady(const SpcState& state)
@@ -46,7 +55,8 @@ SnesTurboAudio::SnesTurboAudio(Spc& live, string hash) : _live(live), _hash(std:
 	NesTurboAudioStorage storage(_hash);
 	_generation = storage.Generation();
 	if(storage.IsValid()) {
-		if(storage.Profile() == Profile(Protocol::ToggleEcho)) _protocol = Protocol::ToggleEcho;
+		if(storage.Profile() == Profile(Protocol::Ikum)) _protocol = Protocol::Ikum;
+		else if(storage.Profile() == Profile(Protocol::ToggleEcho)) _protocol = Protocol::ToggleEcho;
 		else if(storage.Profile() == Profile(Protocol::DualEcho)) _protocol = Protocol::DualEcho;
 		else if(storage.Profile() == Profile(Protocol::Counter8)) _protocol = Protocol::Counter8;
 		else if(storage.Profile() == Profile(Protocol::Echo7)) _protocol = Protocol::Echo7;
@@ -62,6 +72,7 @@ string SnesTurboAudio::Profile(Protocol protocol) const
 {
 	// Store the validated protocol, never SPC RAM, music or save data.
 	const string header = "MesenSnesTurboAudio1\n" + _hash + "\n";
+	if(protocol == Protocol::Ikum) return header + "IKUM0507 SequencerC505B9 Packed0D80\n";
 	if(protocol == Protocol::ToggleEcho) return header + "ToggleEcho Ports01 Load3E Ready6809\n";
 	if(protocol == Protocol::DualEcho) return header + "DualEcho Ports01 LoadF0 ReadyDDEE\n";
 	if(protocol == Protocol::Counter8) return header + "Counter8 Echo0 Words23 Triples123\n";
@@ -73,6 +84,10 @@ string SnesTurboAudio::Profile(Protocol protocol) const
 
 bool SnesTurboAudio::DriverReady() const
 {
+	if(_protocol == Protocol::Ikum) {
+		return _live._state.RomEnabled && _live._state.PC < 0xFFC0 &&
+			!memcmp(_live._memoryManager->DebugGetWorkRam() + 0x1FF0, "IKUM0507", 8);
+	}
 	return _protocol == Protocol::Counter8 ? CounterSignature(_live._state) : !_live._state.RomEnabled;
 }
 
@@ -90,6 +105,7 @@ void SnesTurboAudio::Configure(unsigned speed, bool analyze, bool playback)
 	// Once started, keep the same song position on returning to 1x.
 	if(!_player && _verified && playback && speed > 100 && DriverReady() &&
 		(_protocol != Protocol::ToggleEcho || ToggleReady(_live._state)) &&
+		(_protocol != Protocol::Ikum || IkumReady(_live._state)) &&
 		!_upload && !_awaitLength && !_awaitAck && !_pending.Id && !_written && !_unsupported) {
 		Snapshot();
 		_active = true;
@@ -98,7 +114,9 @@ void SnesTurboAudio::Configure(unsigned speed, bool analyze, bool playback)
 
 void SnesTurboAudio::Stop()
 {
+	if(_ikum) _written = 0;
 	_player.reset();
+	_ikum.reset();
 	_commands.clear();
 	_phase = Phase::Ready;
 	_active = false;
@@ -108,6 +126,10 @@ void SnesTurboAudio::Stop()
 void SnesTurboAudio::Snapshot()
 {
 	if(!_player) _player = std::make_unique<Spc>(_live._console, true);
+	if(_protocol == Protocol::Ikum) {
+		_ikum = std::make_unique<IkumSequencer>(_live._console, _live._clockRatio);
+		_echoes = 0;
+	}
 	Spc& spc = *_player;
 	spc._state = _live._state;
 	spc._pendingCpuRegUpdate = _live._pendingCpuRegUpdate;
@@ -411,9 +433,64 @@ void SnesTurboAudio::WriteInverted(uint8_t port, uint8_t value)
 	Queue({ value, { 0, in[2], in[3] }, false, port, mask });
 }
 
+void SnesTurboAudio::WriteIkum(uint8_t port, uint8_t value)
+{
+	if(!_ikum || _synchronize || _unsupported) return;
+	const auto& state = _live._state;
+	if(!_verified) {
+		// Replay at the original CPU clock for the PCM/RAM comparison.
+		_player->CpuWriteRegister(port, value);
+	}
+	if(port) {
+		_lastWrite = state.Cycle;
+		_written |= 1 << port;
+		return;
+	}
+	const auto mask = _written;
+	_written = 0;
+	const auto* in = state.NewCpuRegs;
+	if(!_verified) {
+		if(!_ikum->Match(value, mask, in)) _unsupported = true;
+		else if((value & 0x7F) == 2 && _echoes < 16) ++_echoes;
+		return;
+	}
+
+	// Main commands and data strobes share port 0. The sender at
+	// C5:056A is distinct from its packed word/triple transfer loop.
+	const auto& cpu = _live._console->GetCpu()->GetState();
+	if(cpu.K != 0xC5 || cpu.PC != 0x056A) return;
+	const auto id = value & 0x7F;
+	if(id == 5) {
+		// Preserve the tick's initial offset within the unscaled frame.
+		_ikum->Volume(in[1], _target + (state.Cycle - _liveCycle));
+	} else if(id == 7 && in[1] >= 8) {
+		_ikum->Effect(_live._memoryManager->DebugGetWorkRam());
+	} else if(id == 0 || (id == 1 && (in[1] != 0x80 || in[2] != 0x0D)) ||
+		((id == 3 || id == 6) && in[1] < 8)) {
+		// Adopt new songs/sample banks only after the first complete tick.
+		_synchronize = true;
+	}
+}
+
 void SnesTurboAudio::Write(uint8_t port, uint8_t value)
 {
 	const auto& state = _live._state;
+	if(_protocol == Protocol::Echo && !_verified && _analyze && !port && (value & 0x7F) == 5 &&
+		IkumReady(state) && ((value ^ state.OutputReg[0]) & 0x80)) {
+		const auto& cpu = _live._console->GetCpu()->GetState();
+		if(cpu.K == 0xC5 && cpu.PC == 0x056A && cpu.D == 0x1F00 &&
+			!memcmp(_live._memoryManager->DebugGetWorkRam() + 0x1FF0, "IKUM0507", 8)) {
+			_protocol = Protocol::Ikum;
+			_pending = {};
+			_upload = _synchronize = _unsupported = false;
+			_written = 0;
+			Stop();
+		}
+	}
+	if(_protocol == Protocol::Ikum) {
+		WriteIkum(port, value);
+		return;
+	}
 	if(_protocol == Protocol::Echo && _analyze && !_verified && !state.RomEnabled) {
 		// A repeated effect alternates command ports. After a state load
 		// the matching replies on both ports can identify the driver too.
@@ -567,7 +644,7 @@ void SnesTurboAudio::Write(uint8_t port, uint8_t value)
 
 void SnesTurboAudio::Verify()
 {
-	// Prove autonomous playback at the original clock before accepting a
+	// Verify playback at the original clock before accepting a
 	// protocol. Compare both stereo channels and the resulting SPC RAM.
 	if(_wrote || !_player) {
 		Snapshot();
@@ -585,7 +662,7 @@ void SnesTurboAudio::Verify()
 	}
 	if(std::any_of(pcm, pcm + count, [](int16_t v) { return v != 0; })) _matchedSamples += count / 2;
 	dsp.ResetOutput();
-	if(_matchedSamples < Spc::SpcSampleRate / 4) return;
+	if(_matchedSamples < Spc::SpcSampleRate / 4 || (_ikum && _echoes < 16)) return;
 	_verified = true;
 	NesTurboAudioSaveOptions options;
 	options.ExpectedHash = &_generation;
@@ -603,6 +680,7 @@ bool SnesTurboAudio::Advance(uint64_t target)
 	// clock. Never overwrite a strobe before this SPC has consumed it.
 	auto& spc = *_player;
 	auto& state = spc._state;
+	if(_ikum) return _ikum->Advance(state, target, [&](uint64_t at) { spc.RunTo(at); });
 	auto setPort = [&](unsigned port, uint8_t value) {
 		state.NewCpuRegs[port] = state.CpuRegs[port] = value;
 	};
@@ -708,11 +786,15 @@ Dsp* SnesTurboAudio::FinishBuffer()
 		if(Advance(_target)) {
 			// Finish this buffer with the old song. At the transfer boundary
 			// adopt the new instruments and driver for the next buffer.
-			if(_synchronize && (_protocol == Protocol::Echo || (!_upload && !_awaitLength && !_written))) Snapshot();
+			if(_synchronize && (_protocol != Protocol::Ikum || IkumReady(_live._state)) &&
+				(_protocol == Protocol::Echo || (!_upload && !_awaitLength && !_written))) Snapshot();
 			_wrote = false;
 			return _player->_dsp.get();
 		}
 		Stop();
+	} else if(!_verified && _analyze && _protocol == Protocol::Ikum) {
+		if(IkumReady(_live._state)) Verify();
+		else Stop();
 	} else if(!_verified && _analyze && !_upload && !_awaitLength && !_awaitAck && !_pending.Id && !_written &&
 		!_togglePending && (_sawTransfer || _echoes >= 2) &&
 		(_echoes || (_protocol != Protocol::InvertedEcho && _protocol != Protocol::DualEcho))) {

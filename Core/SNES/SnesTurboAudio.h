@@ -5,6 +5,7 @@
 
 class Spc;
 class Dsp;
+class IkumSequencer;
 
 // For resident SPC drivers with acknowledged command ports. The
 // emulated CPU always talks to the live SPC, including during uploads.
@@ -27,11 +28,12 @@ private:
 		uint8_t Port = 0;
 		uint8_t ArgumentMask = 0;
 	};
-	enum class Protocol { Echo, Echo7, Chun, InvertedEcho, Counter8, DualEcho, ToggleEcho };
+	enum class Protocol { Echo, Echo7, Chun, InvertedEcho, Counter8, DualEcho, ToggleEcho, Ikum };
 	enum class Phase { Ready, WaitIdle, Acknowledge, Release };
 
 	Spc& _live;
 	unique_ptr<Spc> _player;
+	unique_ptr<IkumSequencer> _ikum;
 	string _hash;
 	string _generation;
 	Protocol _protocol = Protocol::Echo;
@@ -67,6 +69,7 @@ private:
 
 	string Profile(Protocol protocol) const;
 	bool DriverReady() const;
+	void WriteIkum(uint8_t port, uint8_t value);
 	void WriteCounter8(uint8_t mask, uint8_t value);
 	void WriteEcho7(uint8_t mask, uint8_t value);
 	void WriteToggleEcho(uint8_t port, uint8_t value);

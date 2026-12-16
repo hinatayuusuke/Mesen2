@@ -71,7 +71,11 @@ private:
 
 	uint16_t ReadVector(uint16_t vector);
 
+#ifdef DUMMYCPU
+	virtual uint8_t Read(uint32_t addr, MemoryOperationType type);
+#else
 	uint8_t Read(uint32_t addr, MemoryOperationType type);
+#endif
 
 	void SetSP(uint16_t sp, bool allowEmulationMode = true);
 	__forceinline void RestrictStackPointerValue();
@@ -94,7 +98,11 @@ private:
 	uint16_t ReadDataWord(uint32_t addr, MemoryOperationType type = MemoryOperationType::Read);
 	uint32_t ReadDataLong(uint32_t addr, MemoryOperationType type = MemoryOperationType::Read);
 
+#ifdef DUMMYCPU
+	virtual void Write(uint32_t addr, uint8_t value, MemoryOperationType type = MemoryOperationType::Write);
+#else
 	void Write(uint32_t addr, uint8_t value, MemoryOperationType type = MemoryOperationType::Write);
+#endif
 	void WriteWord(uint32_t addr, uint16_t value, MemoryOperationType type = MemoryOperationType::Write);
 	void WriteWordRmw(uint32_t addr, uint16_t value, MemoryOperationType type = MemoryOperationType::Write);
 
