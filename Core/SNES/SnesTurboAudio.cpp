@@ -23,7 +23,8 @@ SnesTurboAudio::SnesTurboAudio(Spc& live, string hash) : _live(live), _hash(std:
 	NesTurboAudioStorage storage(_hash);
 	_generation = storage.Generation();
 	if(storage.IsValid()) {
-		if(storage.Profile() == Profile(Protocol::Chun)) _protocol = Protocol::Chun;
+		if(storage.Profile() == Profile(Protocol::Echo7)) _protocol = Protocol::Echo7;
+		else if(storage.Profile() == Profile(Protocol::Chun)) _protocol = Protocol::Chun;
 		else if(storage.Profile() == Profile(Protocol::InvertedEcho)) _protocol = Protocol::InvertedEcho;
 		_verified = storage.Profile() == Profile(_protocol);
 	}
@@ -35,6 +36,7 @@ string SnesTurboAudio::Profile(Protocol protocol) const
 {
 	// Store the validated protocol, never SPC RAM, music or save data.
 	const string header = "MesenSnesTurboAudio1\n" + _hash + "\n";
+	if(protocol == Protocol::Echo7) return header + "Echo7 Modes237 EndF0 AutoClear\n";
 	if(protocol == Protocol::InvertedEcho) return header + "InvertedEcho Ports01 Xor80 ByteUpload\n";
 	if(protocol == Protocol::Chun) return header + "Chun ToggleBit0 AckBit7 Triples123\n";
 	return header + "EchoPort0 WordPorts23 ReleaseZero\n";
@@ -156,6 +158,53 @@ void SnesTurboAudio::WriteChun(uint8_t mask, uint8_t value)
 	Queue({ args[0], { args[0], args[1], args[2] } });
 }
 
+void SnesTurboAudio::WriteEcho7(uint8_t mask, uint8_t value)
+{
+	const auto& state = _live._state;
+	if(state.RomEnabled) return;
+	const auto* in = state.NewCpuRegs;
+	const uint8_t ack = state.OutputReg[0];
+	const uint8_t mode = state.OutputReg[1];
+	const uint8_t next = (ack + 1) & 0x7F;
+
+	// The live driver receives the song request first. Its initial reply
+	// can take several seconds at boot. Time the upload from the first
+	// block, and let the player finish the previous song in the meantime.
+	bool song = value == 0x10 || value == 0x11 || value == 0x14 || value == 0x15;
+	if((mask == 6 && song) || (!mask && value == 0xFE)) return;
+
+	// Mode 3 sends triples. Modes 2 and 7 (battle transitions) send
+	// words. F0 between blocks carries a new mode and address. Outside
+	// the loader F0 with argument 02 is a regular control command.
+	bool words = mode == 2 || mode == 7;
+	bool header = mask == 0x0E && (in[1] == 2 || in[1] == 3 || in[1] == 7) &&
+		(value == next || (value == 0xF0 && (words || mode == 3)));
+	bool data = ((words && mask == 0x0C) || (mode == 3 && mask == 0x0E)) &&
+		ack == in[0] && value == next;
+	if(_upload || header || data) {
+		if(!_upload) {
+			_upload = true;
+			_uploadStart = _lastWrite;
+		}
+		// Only the paired F0 terminator lacks a new address.
+		if(mask == 2 && value == 0xF0 && in[1] == 0xF0 && ack == in[0]) {
+			_upload = false;
+			_synchronize = true;
+		} else if(!header && !data) {
+			_unsupported = true;
+		}
+		return;
+	}
+
+	// Menu and battle effects can be single strobes, or carry two or
+	// three arguments. The SPC clears its input latch without a CPU write.
+	if(!value || (mask != 0 && mask != 6 && mask != 0x0E)) {
+		_unsupported = true;
+		return;
+	}
+	Queue({ value, { in[1], in[2], in[3] }, false, 0, mask });
+}
+
 void SnesTurboAudio::WriteInverted(uint8_t port, uint8_t value)
 {
 	const auto& state = _live._state;
@@ -258,6 +307,24 @@ void SnesTurboAudio::Write(uint8_t port, uint8_t value)
 		return;
 	}
 
+	// The two echo families share word uploads. Distinguish the 7-bit
+	// variant by its final acknowledged word and paired F0 terminator.
+	// F0 alone is also a normal command, including on this driver.
+	if(_protocol == Protocol::Echo7) {
+		WriteEcho7(mask, value);
+		return;
+	}
+	if(_analyze && !_verified && !state.RomEnabled && _upload && _dataWords >= 16 &&
+		mask == 2 && value == 0xF0 && state.NewCpuRegs[1] == 0xF0 &&
+		state.OutputReg[1] == 2 && ack < 0x80 && ack == _token && ack == state.NewCpuRegs[0]) {
+		_protocol = Protocol::Echo7;
+		_sawTransfer = true;
+		_upload = false;
+		_synchronize = true;
+		_dataWords = 0;
+		return;
+	}
+
 	// Music and sample transfers send consecutive word tokens. Token
 	// zero can occur in the middle of the data, so require the explicit
 	// port-1/port-0 release and an echo of the final token.
@@ -349,13 +416,18 @@ bool SnesTurboAudio::Advance(uint64_t target)
 			_phase = Phase::WaitIdle;
 		}
 		const bool inverted = _protocol == Protocol::InvertedEcho;
+		const bool autoClear = _protocol == Protocol::Echo7;
 		const bool chun = _protocol == Protocol::Chun;
-		if(inverted && _phase == Phase::WaitIdle) {
-			for(int i = 2; i <= 3; ++i) {
-				if(cmd.ArgumentMask & (1 << i)) setPort(i, cmd.Args[i - 1]);
+		if(inverted || autoClear) {
+			// A snapshot can still have a command in flight. For Echo7 the
+			// cleared latch also distinguishes successive identical effects.
+			if(_phase == Phase::WaitIdle && (!autoClear || !state.NewCpuRegs[0])) {
+				for(int i = 1; i <= 3; ++i) {
+					if(cmd.ArgumentMask & (1 << i)) setPort(i, cmd.Args[i - 1]);
+				}
+				setPort(cmd.Port, cmd.Id);
+				_phase = Phase::Acknowledge;
 			}
-			setPort(cmd.Port, cmd.Id);
-			_phase = Phase::Acknowledge;
 		} else if(_phase == Phase::WaitIdle && (!chun || ChunAcknowledged(state))) {
 			// Chun polls can change the two phases independently. Generate
 			// the next edge from the playback SPC's own acknowledgement.
@@ -368,7 +440,8 @@ bool SnesTurboAudio::Advance(uint64_t target)
 			setPort(0, 0);
 			_phase = Phase::Release;
 		}
-		if((inverted && state.OutputReg[cmd.Port] == (cmd.Id ^ 0x80)) ||
+		if((autoClear && _phase == Phase::Acknowledge && !state.NewCpuRegs[0]) ||
+			(inverted && state.OutputReg[cmd.Port] == (cmd.Id ^ 0x80)) ||
 			(chun && _phase == Phase::Acknowledge && ChunAcknowledged(state)) ||
 			(_phase == Phase::Release && !state.OutputReg[0])) {
 			_commands.pop_front();
