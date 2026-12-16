@@ -12,6 +12,13 @@ namespace
 	constexpr uint64_t CommandTimeout = TicksPerSecond / 3;
 	constexpr uint64_t UploadTimeout = 4 * TicksPerSecond;
 
+	// DQ6's resident SPC program keeps the IPL ROM mapped. Ports 1-3
+	// initially contain "eat", then port 1 becomes a status register.
+	bool CounterSignature(const SpcState& state)
+	{
+		return state.RomEnabled && state.PC < 0xFFC0 && state.OutputReg[2] == 0x61 && state.OutputReg[3] == 0x74;
+	}
+
 	bool ChunAcknowledged(const SpcState& state)
 	{
 		return (state.OutputReg[0] >> 7) == (state.NewCpuRegs[0] & 1);
@@ -23,7 +30,8 @@ SnesTurboAudio::SnesTurboAudio(Spc& live, string hash) : _live(live), _hash(std:
 	NesTurboAudioStorage storage(_hash);
 	_generation = storage.Generation();
 	if(storage.IsValid()) {
-		if(storage.Profile() == Profile(Protocol::Echo7)) _protocol = Protocol::Echo7;
+		if(storage.Profile() == Profile(Protocol::Counter8)) _protocol = Protocol::Counter8;
+		else if(storage.Profile() == Profile(Protocol::Echo7)) _protocol = Protocol::Echo7;
 		else if(storage.Profile() == Profile(Protocol::Chun)) _protocol = Protocol::Chun;
 		else if(storage.Profile() == Profile(Protocol::InvertedEcho)) _protocol = Protocol::InvertedEcho;
 		_verified = storage.Profile() == Profile(_protocol);
@@ -36,10 +44,16 @@ string SnesTurboAudio::Profile(Protocol protocol) const
 {
 	// Store the validated protocol, never SPC RAM, music or save data.
 	const string header = "MesenSnesTurboAudio1\n" + _hash + "\n";
+	if(protocol == Protocol::Counter8) return header + "Counter8 Echo0 Words23 Triples123\n";
 	if(protocol == Protocol::Echo7) return header + "Echo7 Modes237 EndF0 AutoClear\n";
 	if(protocol == Protocol::InvertedEcho) return header + "InvertedEcho Ports01 Xor80 ByteUpload\n";
 	if(protocol == Protocol::Chun) return header + "Chun ToggleBit0 AckBit7 Triples123\n";
 	return header + "EchoPort0 WordPorts23 ReleaseZero\n";
+}
+
+bool SnesTurboAudio::DriverReady() const
+{
+	return _protocol == Protocol::Counter8 ? CounterSignature(_live._state) : !_live._state.RomEnabled;
 }
 
 void SnesTurboAudio::Configure(unsigned speed, bool analyze, bool playback)
@@ -54,7 +68,7 @@ void SnesTurboAudio::Configure(unsigned speed, bool analyze, bool playback)
 	_analyze = analyze;
 	if(_active && !playback) Stop();
 	// Once started, keep the same song position on returning to 1x.
-	if(!_player && _verified && playback && speed > 100 && !_live._state.RomEnabled &&
+	if(!_player && _verified && playback && speed > 100 && DriverReady() &&
 		!_upload && !_awaitLength && !_awaitAck && !_pending.Id && !_written && !_unsupported) {
 		Snapshot();
 		_active = true;
@@ -97,8 +111,20 @@ void SnesTurboAudio::Snapshot()
 void SnesTurboAudio::Queue(const Command& command)
 {
 	if(!_active || _synchronize) return;
-	if(_commands.size() < 32) _commands.push_back(command);
-	else _unsupported = true;
+	// Counter8 effects carry their own short sequence uploads. Replay
+	// them without restarting the song. If a bulk transfer gets a full
+	// counter cycle ahead, adopt the live SPC at the buffer boundary.
+	if(_protocol == Protocol::Counter8) {
+		if(_commands.size() >= 256) {
+			_commands.clear();
+			_synchronize = true;
+			return;
+		}
+	} else if(_commands.size() >= 32) {
+		_unsupported = true;
+		return;
+	}
+	_commands.push_back(command);
 }
 
 void SnesTurboAudio::WriteChun(uint8_t mask, uint8_t value)
@@ -156,6 +182,28 @@ void SnesTurboAudio::WriteChun(uint8_t mask, uint8_t value)
 	if(args[0] == 0x09) return;
 	_awaitAck = true;
 	Queue({ args[0], { args[0], args[1], args[2] } });
+}
+
+void SnesTurboAudio::WriteCounter8(uint8_t mask, uint8_t value)
+{
+	const auto& state = _live._state;
+	if(!CounterSignature(state)) return;
+	if((mask != 0x0C && mask != 0x0E) || value != uint8_t(state.OutputReg[0] + 1)) {
+		_dataWords = 0;
+		_unsupported = true;
+		return;
+	}
+
+	// Commands, parameter words and sample triples share one counter.
+	// Validate a run of echoed packets, including a natural wrap to zero.
+	if(_analyze && !_verified) {
+		if(state.OutputReg[0] != _token) _dataWords = 0;
+		_token = value;
+		if(_dataWords < 16) ++_dataWords;
+	}
+
+	const auto* in = state.NewCpuRegs;
+	Queue({ value, { in[1], in[2], in[3] }, false, 0, mask });
 }
 
 void SnesTurboAudio::WriteEcho7(uint8_t mask, uint8_t value)
@@ -286,6 +334,21 @@ void SnesTurboAudio::Write(uint8_t port, uint8_t value)
 	const uint8_t ack = state.OutputReg[0];
 	const uint8_t mask = _written;
 	_written = 0;
+
+	// Identify the counter protocol from the live reply and packet
+	// shape, including when analysis starts after a state restore.
+	if(_protocol == Protocol::Echo && _analyze && !_verified && CounterSignature(state) &&
+		mask == 0x0E && value == uint8_t(ack + 1)) {
+		_protocol = Protocol::Counter8;
+		_pending = {};
+		_upload = _synchronize = _unsupported = _sawTransfer = false;
+		_dataWords = _echoes = 0;
+		_token = ack;
+	}
+	if(_protocol == Protocol::Counter8) {
+		WriteCounter8(mask, value);
+		return;
+	}
 
 	// The resident driver identifies itself at IPL handoff. Match the
 	// actual bidirectional signature, not a title or a CPU code address.
@@ -422,10 +485,12 @@ bool SnesTurboAudio::Advance(uint64_t target)
 		const bool inverted = _protocol == Protocol::InvertedEcho;
 		const bool autoClear = _protocol == Protocol::Echo7;
 		const bool chun = _protocol == Protocol::Chun;
-		if(inverted || autoClear) {
-			// A snapshot can still have a command in flight. For Echo7 the
-			// cleared latch also distinguishes successive identical effects.
-			if(_phase == Phase::WaitIdle && (!autoClear || !state.NewCpuRegs[0])) {
+		const bool counter = _protocol == Protocol::Counter8;
+		if(inverted || autoClear || counter) {
+			// A snapshot can still have a command in flight. Wait for the
+			// previous counter echo or the Echo7 driver's cleared latch.
+			if(_phase == Phase::WaitIdle && (!autoClear || !state.NewCpuRegs[0]) &&
+				(!counter || cmd.Id == uint8_t(state.OutputReg[0] + 1))) {
 				for(int i = 1; i <= 3; ++i) {
 					if(cmd.ArgumentMask & (1 << i)) setPort(i, cmd.Args[i - 1]);
 				}
@@ -448,7 +513,8 @@ bool SnesTurboAudio::Advance(uint64_t target)
 			setPort(0, 0);
 			_phase = Phase::Release;
 		}
-		if((autoClear && _phase == Phase::Acknowledge && !state.NewCpuRegs[0]) ||
+		if((counter && _phase == Phase::Acknowledge && state.OutputReg[0] == cmd.Id) ||
+			(autoClear && _phase == Phase::Acknowledge && !state.NewCpuRegs[0]) ||
 			(inverted && state.OutputReg[cmd.Port] == (cmd.Id ^ 0x80)) ||
 			(chun && _phase == Phase::Acknowledge && ChunAcknowledged(state)) ||
 			(_phase == Phase::Release && !state.OutputReg[0])) {
@@ -467,6 +533,9 @@ Dsp* SnesTurboAudio::FinishBuffer()
 {
 	auto* native = _live._dsp.get();
 	uint64_t now = _live._state.Cycle;
+	if(_protocol == Protocol::Counter8 && !_verified) {
+		_sawTransfer = _dataWords >= 16 && _live._state.OutputReg[0] == _token;
+	}
 	if(_protocol == Protocol::Chun && ChunAcknowledged(_live._state)) {
 		if(_awaitAck && _analyze && !_verified && _echoes < 2) ++_echoes;
 		_awaitAck = false;
@@ -480,7 +549,7 @@ Dsp* SnesTurboAudio::FinishBuffer()
 		_upload = false;
 		_unsupported = true;
 	}
-	if(_unsupported || !_live._enabled || _live._state.RomEnabled ||
+	if(_unsupported || !_live._enabled || !DriverReady() ||
 		(_player && (now < _liveCycle || now - _liveCycle > 100000))) {
 		_unsupported = false;
 		Stop();

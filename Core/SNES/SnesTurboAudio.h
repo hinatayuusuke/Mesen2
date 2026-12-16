@@ -27,7 +27,7 @@ private:
 		uint8_t Port = 0;
 		uint8_t ArgumentMask = 0;
 	};
-	enum class Protocol { Echo, Echo7, Chun, InvertedEcho };
+	enum class Protocol { Echo, Echo7, Chun, InvertedEcho, Counter8 };
 	enum class Phase { Ready, WaitIdle, Acknowledge, Release };
 
 	Spc& _live;
@@ -65,6 +65,8 @@ private:
 	unsigned _fraction = 0;
 
 	string Profile(Protocol protocol) const;
+	bool DriverReady() const;
+	void WriteCounter8(uint8_t mask, uint8_t value);
 	void WriteEcho7(uint8_t mask, uint8_t value);
 	void WriteInverted(uint8_t port, uint8_t value);
 	void WriteChun(uint8_t mask, uint8_t value);
