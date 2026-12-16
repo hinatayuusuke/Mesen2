@@ -24,6 +24,7 @@ SnesTurboAudio::SnesTurboAudio(Spc& live, string hash) : _live(live), _hash(std:
 	_generation = storage.Generation();
 	if(storage.IsValid()) {
 		if(storage.Profile() == Profile(Protocol::Chun)) _protocol = Protocol::Chun;
+		else if(storage.Profile() == Profile(Protocol::InvertedEcho)) _protocol = Protocol::InvertedEcho;
 		_verified = storage.Profile() == Profile(_protocol);
 	}
 }
@@ -33,8 +34,10 @@ SnesTurboAudio::~SnesTurboAudio() = default;
 string SnesTurboAudio::Profile(Protocol protocol) const
 {
 	// Store the validated protocol, never SPC RAM, music or save data.
-	return "MesenSnesTurboAudio1\n" + _hash + (protocol == Protocol::Chun ?
-		"\nChun ToggleBit0 AckBit7 Triples123\n" : "\nEchoPort0 WordPorts23 ReleaseZero\n");
+	const string header = "MesenSnesTurboAudio1\n" + _hash + "\n";
+	if(protocol == Protocol::InvertedEcho) return header + "InvertedEcho Ports01 Xor80 ByteUpload\n";
+	if(protocol == Protocol::Chun) return header + "Chun ToggleBit0 AckBit7 Triples123\n";
+	return header + "EchoPort0 WordPorts23 ReleaseZero\n";
 }
 
 void SnesTurboAudio::Configure(unsigned speed, bool analyze, bool playback)
@@ -153,15 +156,84 @@ void SnesTurboAudio::WriteChun(uint8_t mask, uint8_t value)
 	Queue({ args[0], { args[0], args[1], args[2] } });
 }
 
+void SnesTurboAudio::WriteInverted(uint8_t port, uint8_t value)
+{
+	const auto& state = _live._state;
+	if(state.RomEnabled) return;
+	const auto* in = state.NewCpuRegs;
+	const auto* out = state.OutputReg;
+
+	// The resident loader accepts an unphased $10 on port 1, then
+	// repeats the IPL byte protocol without re-enabling the IPL ROM.
+	// When restoring a state mid-transfer, the loader is already echoing
+	// the previous counter with BB 00 00 on the remaining ports.
+	bool loading = out[1] == 0xBB && !out[2] && !out[3] && out[0] == in[0];
+	if(!_upload && port == 1 && (value == 0x10 || loading)) {
+		_upload = true;
+		_uploadStart = _lastWrite;
+		_token = in[0];
+		_written = _dataWords = 0;
+	}
+	if(port >= 2 || (_upload && port == 1)) {
+		_written |= 1 << port;
+		return;
+	}
+	uint8_t mask = _written;
+	_written = 0;
+	if(_upload) {
+		// Data counters wrap through zero. Block headers skip a token
+		// and write both destination bytes. Only a zero flag ends the load.
+		uint8_t nextBlock = uint8_t(_token + 2);
+		if(mask == 2 && out[1] == 0xBB && out[0] == _token && value == uint8_t(_token + 1)) {
+			if(_dataWords < 16) ++_dataWords;
+		} else if(mask == 0x0E && !in[1] && out[1] == 0xBB && out[0] == _token &&
+			value == (nextBlock ? nextBlock : 1)) {
+			_sawTransfer |= _dataWords >= 16;
+			_upload = false;
+			_synchronize = true;
+		}
+		_token = _upload ? value : 0;
+		return;
+	}
+
+	// Each port has its own phase. Retrying a latched command is common
+	// until the full byte comes back with bit 7 inverted. A changed phase
+	// with the same low bits is a new sound (e.g. the next dialogue tick).
+	if(in[port] == value) {
+		if(!_verified && _analyze && out[port] == (value ^ 0x80) && _token != value) {
+			if(_echoes < 2) ++_echoes;
+			_token = value;
+		}
+		return;
+	}
+	Queue({ value, { 0, in[2], in[3] }, false, port, mask });
+}
+
 void SnesTurboAudio::Write(uint8_t port, uint8_t value)
 {
 	_lastWrite = _live._state.Cycle;
 	_wrote = true;
+	const auto& state = _live._state;
+	// A cleared input latch and BB AA AA identify the loader handoff.
+	// After a state load, a confirmed retry also identifies the driver.
+	// Still require a transfer or distinct replies and the PCM/RAM check.
+	if(_protocol == Protocol::Echo && _analyze && !_verified && !state.RomEnabled &&
+		state.OutputReg[2] == 0xAA && state.OutputReg[3] == 0xAA &&
+		((state.OutputReg[1] == 0xBB && !state.NewCpuRegs[0] && !state.NewCpuRegs[1]) ||
+			(!port && value && state.NewCpuRegs[0] == value && state.OutputReg[0] == (value ^ 0x80)))) {
+		_protocol = Protocol::InvertedEcho;
+		_pending = {};
+		_upload = _synchronize = _unsupported = _sawTransfer = false;
+		_written = _token = _echoes = _dataWords = 0;
+	}
+	if(_protocol == Protocol::InvertedEcho) {
+		WriteInverted(port, value);
+		return;
+	}
 	if(port) {
 		_written |= 1 << port;
 		return;
 	}
-	const auto& state = _live._state;
 	const uint8_t ack = state.OutputReg[0];
 	const uint8_t mask = _written;
 	_written = 0;
@@ -276,22 +348,29 @@ bool SnesTurboAudio::Advance(uint64_t target)
 			_phaseStart = state.Cycle;
 			_phase = Phase::WaitIdle;
 		}
-		// A snapshot can contain a live strobe still in flight. Polls and
-		// uploads can change the two phases independently, so generate each
-		// new edge from the playback SPC's own acknowledgement.
+		const bool inverted = _protocol == Protocol::InvertedEcho;
 		const bool chun = _protocol == Protocol::Chun;
-		if(_phase == Phase::WaitIdle && (!chun || ChunAcknowledged(state))) {
+		if(inverted && _phase == Phase::WaitIdle) {
+			for(int i = 2; i <= 3; ++i) {
+				if(cmd.ArgumentMask & (1 << i)) setPort(i, cmd.Args[i - 1]);
+			}
+			setPort(cmd.Port, cmd.Id);
+			_phase = Phase::Acknowledge;
+		} else if(_phase == Phase::WaitIdle && (!chun || ChunAcknowledged(state))) {
+			// Chun polls can change the two phases independently. Generate
+			// the next edge from the playback SPC's own acknowledgement.
 			for(int i = 0; i < 3; ++i) setPort(i + 1, cmd.Args[i]);
 			setPort(0, chun ? (state.OutputReg[0] >> 7) ^ 1 : cmd.Id);
 			_phase = Phase::Acknowledge;
 		}
-		if(!chun && _phase == Phase::Acknowledge && state.OutputReg[0] == cmd.Id) {
+		if(_protocol == Protocol::Echo && _phase == Phase::Acknowledge && state.OutputReg[0] == cmd.Id) {
 			if(cmd.ClearArgument) setPort(1, 0);
 			setPort(0, 0);
 			_phase = Phase::Release;
 		}
-		if((chun && _phase == Phase::Acknowledge && ChunAcknowledged(state)) ||
-			(!chun && _phase == Phase::Release && !state.OutputReg[0])) {
+		if((inverted && state.OutputReg[cmd.Port] == (cmd.Id ^ 0x80)) ||
+			(chun && _phase == Phase::Acknowledge && ChunAcknowledged(state)) ||
+			(_phase == Phase::Release && !state.OutputReg[0])) {
 			_commands.pop_front();
 			_phase = Phase::Ready;
 			continue;
@@ -338,7 +417,7 @@ Dsp* SnesTurboAudio::FinishBuffer()
 		}
 		Stop();
 	} else if(!_verified && _analyze && !_upload && !_awaitLength && !_awaitAck && !_pending.Id && !_written &&
-		(_sawTransfer || _echoes >= 2)) {
+		(_sawTransfer || _echoes >= 2) && (_protocol != Protocol::InvertedEcho || _echoes)) {
 		Verify();
 	} else if(_player) {
 		// Do not compare across an incomplete command or upload.

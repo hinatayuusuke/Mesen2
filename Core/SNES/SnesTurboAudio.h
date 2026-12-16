@@ -6,7 +6,7 @@
 class Spc;
 class Dsp;
 
-// For resident SPC drivers using port 0 for acknowledgements. The
+// For resident SPC drivers with acknowledged command ports. The
 // emulated CPU always talks to the live SPC, including during uploads.
 class SnesTurboAudio final
 {
@@ -24,8 +24,10 @@ private:
 		uint8_t Id = 0;
 		std::array<uint8_t, 3> Args = {};
 		bool ClearArgument = false;
+		uint8_t Port = 0;
+		uint8_t ArgumentMask = 0;
 	};
-	enum class Protocol { Echo, Chun };
+	enum class Protocol { Echo, Chun, InvertedEcho };
 	enum class Phase { Ready, WaitIdle, Acknowledge, Release };
 
 	Spc& _live;
@@ -63,6 +65,7 @@ private:
 	unsigned _fraction = 0;
 
 	string Profile(Protocol protocol) const;
+	void WriteInverted(uint8_t port, uint8_t value);
 	void WriteChun(uint8_t mask, uint8_t value);
 	void Queue(const Command& command);
 	void Snapshot();
