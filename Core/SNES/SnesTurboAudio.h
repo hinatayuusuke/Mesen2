@@ -28,7 +28,7 @@ private:
 		uint8_t Port = 0;
 		uint8_t ArgumentMask = 0;
 	};
-	enum class Protocol { Echo, Echo7, Chun, InvertedEcho, Counter8, DualEcho, ToggleEcho, Ikum };
+	enum class Protocol { Echo, Echo7, Chun, InvertedEcho, Counter8, DualEcho, ToggleEcho, Ikum, SplitEcho };
 	enum class Phase { Ready, WaitIdle, Acknowledge, Release };
 
 	Spc& _live;
@@ -58,7 +58,7 @@ private:
 	bool _sawTransfer = false;
 	uint8_t _written = 0;
 	uint8_t _token = 0;
-	uint8_t _togglePending = 0;
+	uint8_t _echoPending = 0;
 	Command _pending;
 	std::deque<Command> _commands;
 	Phase _phase = Phase::Ready;
@@ -72,6 +72,7 @@ private:
 	void WriteIkum(uint8_t port, uint8_t value);
 	void WriteCounter8(uint8_t mask, uint8_t value);
 	void WriteEcho7(uint8_t mask, uint8_t value);
+	void WriteSplitEcho(uint8_t port, uint8_t value);
 	void WriteToggleEcho(uint8_t port, uint8_t value);
 	void WriteDualEcho(uint8_t port, uint8_t value);
 	void WriteInverted(uint8_t port, uint8_t value);
