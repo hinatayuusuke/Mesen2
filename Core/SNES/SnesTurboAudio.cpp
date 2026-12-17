@@ -142,6 +142,12 @@ void SnesTurboAudio::Write(uint8_t port, uint8_t value)
 		static_cast<Ikum&>(*_driver).Stream(input, *_ikum, *_player,
 			_live._memoryManager->DebugGetWorkRam(), _target + (state.Cycle - _liveCycle));
 	} else if(_driver) {
+		// FrameEcho sends its clock on every video frame, even during
+		// verification. Mirror those writes at the same SPC cycle so
+		// that the independent RAM and PCM checks remain meaningful.
+		if(!_verified && _player && _driver->Kind == Protocol::FrameEcho) {
+			_player->CpuWriteRegister(port, value);
+		}
 		_driver->Write(input);
 	}
 }
@@ -151,6 +157,8 @@ void SnesTurboAudio::Verify()
 	// Verify playback at the original clock before accepting a
 	// protocol. Compare both stereo channels and the resulting SPC RAM.
 	if(_driver->Wrote || !_player) {
+		// Mirrored writes may already have produced part of this buffer.
+		if(_player) _player->_dsp->ResetOutput();
 		Snapshot();
 		return;
 	}
@@ -188,6 +196,9 @@ bool SnesTurboAudio::Advance(uint64_t target)
 {
 	auto run = [&](uint64_t at) { _player->RunTo(at); };
 	if(_ikum) return _ikum->Advance(_player->_state, target, run);
+	if(_driver->Kind == Protocol::FrameEcho) {
+		return static_cast<FrameEcho&>(*_driver).AdvanceClock(_player->_state, target, run);
+	}
 	return _driver->Advance(_player->_state, target, CommandTimeout, run);
 }
 

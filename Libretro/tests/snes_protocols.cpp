@@ -160,6 +160,67 @@ static void detect()
 		else require(!alternating.finish(), "missing alternating replies");
 	}
 
+	Trace countdown;
+	countdown.S.OutputReg[0] = 0x3F;
+	countdown.write(1, 1);
+	for(int n = 16; n; --n) {
+		countdown.write(2, 0);
+		countdown.write(3, 0);
+		countdown.write(0, n);
+		countdown.S.OutputReg[1] = n;
+	}
+	require(!countdown.finish(), "missing countdown release");
+	countdown.write(0, 0);
+	countdown.expect(Protocol::Countdown);
+
+	Trace latch;
+	memcpy(latch.S.OutputReg, "\xAA\xBB\x0A", 3);
+	latch.write(2, 0);
+	latch.write(3, 0x20);
+	latch.write(1, 1);
+	latch.write(0, 0xCC);
+	for(int n = 0; n < 17; ++n) {
+		latch.S.OutputReg[0] = latch.S.NewCpuRegs[0];
+		latch.write(0, n);
+		latch.write(1, 2);
+	}
+	latch.S.OutputReg[1] = latch.S.NewCpuRegs[0] = 0;
+	latch.write(0, 1);
+	latch.expect(Protocol::MusicLatch);
+
+	Trace frame;
+	memcpy(frame.S.OutputReg, "\x01\x02\x03", 3);
+	frame.write(1, 0);
+	frame.write(2, 0);
+	frame.write(0, 2);
+	frame.write(3, 1);
+	frame.S.OutputReg[1] = 3;
+	for(int n = 3; n < 19; ++n) {
+		frame.S.OutputReg[0] = n - 1;
+		frame.write(0, n);
+		frame.write(2, n);
+		frame.write(1, 0);
+		frame.write(3, 0);
+	}
+	memcpy(frame.S.OutputReg, "\x00\x02\x03", 3);
+	for(int p = 0; p < 4; ++p) frame.write(p, p == 3);
+	frame.expect(Protocol::FrameEcho);
+
+	Trace ticket;
+	memcpy(ticket.S.OutputReg, "\xFF\xFF\xFF\x01", 4);
+	ticket.write(0, 0xFE);
+	ticket.write(1, 0);
+	ticket.write(2, 0);
+	ticket.write(3, 1);
+	for(int n = 0; n < 17; ++n) {
+		ticket.S.OutputReg[0] = ticket.S.NewCpuRegs[0];
+		ticket.write(0, n);
+	}
+	ticket.S.OutputReg[0] = 0xFF;
+	ticket.write(0, 1);
+	ticket.write(3, 1);
+	ticket.expect(Protocol::ReplyStrobe);
+
 	Trace chun;
 	memcpy(chun.S.OutputReg, "SOFT", 4);
 	memcpy(chun.S.NewCpuRegs, "Chun", 4);

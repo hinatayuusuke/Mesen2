@@ -1,5 +1,9 @@
 #pragma once
 #include "Echo.h"
+#include "Countdown.h"
+#include "MusicLatch.h"
+#include "FrameEcho.h"
+#include "ReplyStrobe.h"
 #include "AutoClear.h"
 #include "PacketCounter.h"
 #include "EchoE0.h"
@@ -32,6 +36,10 @@ constexpr Entry Register(Protocol kind, bool (*detect)(const Signal&) = nullptr)
 // Preserve the original on-disk names. Echo is the generic decoder;
 // Echo7 is distinguished by a sequenced transfer, not a single write.
 inline constexpr Entry Drivers[] = {
+	Register<Countdown>(Protocol::Countdown, Countdown::Detect),
+	Register<MusicLatch>(Protocol::MusicLatch, MusicLatch::Detect),
+	Register<FrameEcho>(Protocol::FrameEcho, FrameEcho::Detect),
+	Register<ReplyStrobe>(Protocol::ReplyStrobe, ReplyStrobe::Detect),
 	Register<ByteEcho>(Protocol::ByteEcho),
 	Register<EchoE0>(Protocol::EchoE0, EchoE0::Detect),
 	Register<PacketCounter>(Protocol::PacketCounter, PacketCounter::Detect),
