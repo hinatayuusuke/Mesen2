@@ -49,7 +49,9 @@ public:
 	static bool Detect(const Signal& input)
 	{
 		const auto& s = input.State;
-		return !s.RomEnabled && !input.Port && s.OutputReg[1] == 0xEE &&
+		// Payload words from StreamReply can transiently show EE as
+		// their reply counter. A length header has no port-2/3 payload.
+		return !s.RomEnabled && !input.Port && !(input.Mask & 12) && s.OutputReg[1] == 0xEE &&
 			!s.OutputReg[2] && !s.OutputReg[3] && !s.NewCpuRegs[0] &&
 			!s.NewCpuRegs[1] && !s.NewCpuRegs[2] && !s.NewCpuRegs[3];
 	}

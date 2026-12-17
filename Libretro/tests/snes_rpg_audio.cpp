@@ -51,7 +51,6 @@ int main(int argc, char** argv)
 	initHost(root);
 	retro_set_environment(options);
 
-
 	// Advance the introduction with Start/A or leave the title running.
 	// Each stop provides a scene with music and no timed transition.
 	struct Scene { const char* Key; int Frames; bool Advance; };
@@ -60,6 +59,8 @@ int main(int argc, char** argv)
 		{"law", 1490, true}, {"ogre", 900, true},
 		{"eln", 520, false}, {"est", 1050, true},
 		{"oni", 1440, true}, {"len", 2350, false},
+		{"len2", 470, false}, {"live", 410, true},
+		{"metal", 850, false}, {"ark", 1080, false},
 	};
 	auto scene = std::find_if(std::begin(scenes), std::end(scenes),
 		[&](const Scene& test) { return game == test.Key; });
@@ -69,9 +70,10 @@ int main(int argc, char** argv)
 		return i < 85 ? 0 : k < 3 ? Start : k >= 25 && k < 28 ? A : 0;
 	};
 	start(rom, root, "200");
-	for(int i = 0; i < scene->Frames; ++i) step(scene->Advance ? buttons(i) : 0);
+	for(int i = 0; i < scene->Frames; ++i) step(scene->Advance && (game != "live" || i < 340) ? buttons(i) : 0);
 	auto menu = save();
 	retro_unload_game();
+	if(!fs::is_directory(root / "TurboAudio")) throw std::runtime_error("No analysis profile generated");
 	fs::path zip;
 	for(const auto& file : fs::directory_iterator(root / "TurboAudio")) {
 		if(file.path().extension() == ".zip") zip = file.path();
@@ -110,7 +112,6 @@ int main(int argc, char** argv)
 			retro_unload_game();
 		}
 	};
-
 
 	compare(game.c_str(), menu);
 

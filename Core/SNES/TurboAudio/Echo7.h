@@ -63,7 +63,9 @@ public:
 
 		// Menu and battle effects can be single strobes, or carry two or
 		// three arguments. The SPC clears its input latch without a CPU write.
-		if(!value || (mask != 0 && mask != 6 && mask != 0x0E)) {
+		// Live A Live sends its FC mode change with only port 1.
+		bool modeChange = value == 0xFC && mask == 2 && (in[1] == 5 || in[1] == 7);
+		if(!value || (!modeChange && mask != 0 && mask != 6 && mask != 0x0E)) {
 			Invalid = true;
 			return;
 		}

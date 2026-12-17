@@ -59,7 +59,11 @@ public:
 		}
 		if(_upload) {
 			MarkWrite(state);
-			if(!port && !value && DualEchoReady(state)) {
+			// Metal Max Returns may issue a sound on port 1 before the
+			// loader has replaced its BB reply with zero.
+			bool handoff = state.NewCpuRegs[0] == 0xFF && state.OutputReg[1] == 0xBB &&
+				state.OutputReg[2] == 0xDD && state.OutputReg[3] == 0xEE;
+			if(!port && !value && (DualEchoReady(state) || handoff)) {
 				_upload = false;
 				Synchronize = true;
 				_sawTransfer = true;

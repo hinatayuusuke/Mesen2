@@ -262,6 +262,40 @@ static void detect()
 	auto complete = inverse.Scanner.Candidate(inverse.S, 680000, 8000000);
 	require(complete && complete->Kind == Protocol::InverseWord, "inverse word loader");
 
+	// Lennus II and Mystic Ark have a rolling port-1 counter. At EE
+	// a zero payload must not be mistaken for an Atlus length header.
+	Trace stream;
+	for(unsigned i = 1; i <= 260; ++i) {
+		stream.S.OutputReg[1] = uint8_t(i);
+		stream.S.NewCpuRegs[0] = stream.S.NewCpuRegs[1] = 0;
+		stream.write(2, 0);
+		stream.write(3, 0);
+		stream.write(0, i == 1 ? 0xE0 : 0xFF);
+		stream.write(1, 0);
+	}
+	stream.S.NewCpuRegs[0] = 0;
+	stream.S.Cycle += 35000;
+	auto streamDriver = stream.Scanner.Candidate(stream.S, 680000, 8000000);
+	require(streamDriver && streamDriver->Kind == Protocol::StreamReply, "stream counter crossed EE");
+
+	// Live A Live changes mode using FC with a single argument.
+	Echo7 mode;
+	SpcState ports = {};
+	ports.NewCpuRegs[1] = 7;
+	mode.Write({ports, 0, 0xFC, 2, false});
+	require(!mode.Invalid, "short mode change");
+	mode.Write({ports, 0, 0x18, 2, false});
+	require(mode.Invalid, "accepted incomplete effect");
+
+	// Metal Max Returns finishes a transfer while output 1 still says BB.
+	DualEcho early;
+	memcpy(ports.OutputReg, "\x00\x00\xDD\xEE", 4);
+	early.Write({ports, 0, 0xF0, 0, false});
+	ports.NewCpuRegs[0] = 0xFF;
+	ports.OutputReg[1] = 0xBB;
+	early.Write({ports, 0, 0, 0, false});
+	require(early.Synchronize && early.CanSync(ports), "early dual handoff");
+
 	Trace chun;
 	memcpy(chun.S.OutputReg, "SOFT", 4);
 	memcpy(chun.S.NewCpuRegs, "Chun", 4);
