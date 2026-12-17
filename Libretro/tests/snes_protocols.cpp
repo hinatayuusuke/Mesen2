@@ -223,6 +223,9 @@ static void detect()
 
 	Trace resident;
 	memcpy(resident.S.OutputReg, "\xAA\xBB", 2);
+	resident.S.NewCpuRegs[1] = 0xFF;
+	require(!ResidentEcho::Detect({resident.S, 0, 0xCC, 14, false}), "mistook Momotarou for Elnard");
+	resident.write(0, 0xFF);
 	resident.write(1, 0xFF);
 	resident.write(2, 0);
 	resident.write(3, 0x3C);

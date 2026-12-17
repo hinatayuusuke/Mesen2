@@ -14,8 +14,11 @@ public:
 	static bool Detect(const Signal& x)
 	{
 		const auto& s = x.State;
+		// Shin Momotarou uses the same CC/AA BB handshake, but starts
+		// the resident loader via port 1, leaving port 0 at zero.
 		return !s.RomEnabled && !x.Port && x.Value == 0xCC && x.Mask == 14 &&
-			s.OutputReg[0] == 0xAA && s.OutputReg[1] == 0xBB && s.NewCpuRegs[1] == 0xFF;
+			s.OutputReg[0] == 0xAA && s.OutputReg[1] == 0xBB &&
+			s.NewCpuRegs[0] == 0xFF && s.NewCpuRegs[1] == 0xFF;
 	}
 
 	void Write(const Signal& x) override
