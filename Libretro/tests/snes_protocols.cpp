@@ -97,6 +97,31 @@ static void detect()
 	late.write(0, 0xE0);
 	late.expect(Protocol::EchoE0);
 
+	// The SPC clears the low word and advances its own counter. A
+	// header alone, or a skipped acknowledgement, must not classify.
+	for(bool skip : {false, true}) {
+		Trace packets;
+		auto& s = packets.S;
+		memcpy(s.OutputReg, "\x19\x67\x07\x04", 4);
+		auto packet = [&](uint8_t op) {
+			packets.write(2, 0);
+			packets.write(3, 0);
+			packets.write(0, op);
+			packets.write(1, 0);
+			s.NewCpuRegs[0] = 0;
+			s.OutputReg[0] = op == 7 ? 1 : uint8_t(s.OutputReg[0] + 1);
+			s.OutputReg[1] = 0;
+		};
+		packet(7);
+		packet(1);
+		require(!packets.finish(), "header alone");
+		for(int i = 0; i < 16; ++i) packet(3);
+		if(skip) ++s.OutputReg[0];
+		packet(4);
+		if(skip) require(!packets.finish(), "packet counter gap");
+		else packets.expect(Protocol::PacketCounter);
+	}
+
 	Trace chun;
 	memcpy(chun.S.OutputReg, "SOFT", 4);
 	memcpy(chun.S.NewCpuRegs, "Chun", 4);

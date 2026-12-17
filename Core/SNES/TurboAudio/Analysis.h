@@ -1,5 +1,6 @@
 #pragma once
 #include "Echo.h"
+#include "PacketCounter.h"
 #include "EchoE0.h"
 #include "ByteEcho.h"
 #include "Echo7.h"
@@ -32,6 +33,7 @@ constexpr Entry Register(Protocol kind, bool (*detect)(const Signal&) = nullptr)
 inline constexpr Entry Drivers[] = {
 	Register<ByteEcho>(Protocol::ByteEcho),
 	Register<EchoE0>(Protocol::EchoE0, EchoE0::Detect),
+	Register<PacketCounter>(Protocol::PacketCounter, PacketCounter::Detect),
 	Register<SplitEcho>(Protocol::SplitEcho, SplitEcho::Detect),
 	Register<Ikum>(Protocol::Ikum, Ikum::Detect),
 	Register<DualEcho>(Protocol::DualEcho, DualEcho::Detect),

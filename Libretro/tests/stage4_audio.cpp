@@ -2,6 +2,11 @@
 #include "audio_test_host.h"
 #include "audio_similarity.h"
 
+static constexpr unsigned B = 1u << RETRO_DEVICE_ID_JOYPAD_B;
+static constexpr unsigned Down = 1u << RETRO_DEVICE_ID_JOYPAD_DOWN;
+static constexpr unsigned Up = 1u << RETRO_DEVICE_ID_JOYPAD_UP;
+static constexpr unsigned Left = 1u << RETRO_DEVICE_ID_JOYPAD_LEFT;
+static constexpr unsigned Right = 1u << RETRO_DEVICE_ID_JOYPAD_RIGHT;
 static constexpr unsigned A = 1u << RETRO_DEVICE_ID_JOYPAD_A;
 static constexpr unsigned Start = 1u << RETRO_DEVICE_ID_JOYPAD_START;
 static constexpr unsigned Toggle = 1u << RETRO_DEVICE_ID_JOYPAD_R3;
@@ -45,7 +50,7 @@ static void checkPlayback()
 
 int main(int argc, char** argv)
 {
-	if(argc != 4) return 2;
+	if(argc != 4 && argc != 5) return 2;
 	std::string game = argv[1];
 	auto rom = fs::absolute(argv[2]).string();
 	auto root = fs::absolute(argv[3]);
@@ -54,11 +59,12 @@ int main(int argc, char** argv)
 
 
 	// Stop at a reproducible scene without further controller input.
-	int frames = game == "ff4" ? 390 : game == "rs3" ? 350 : 380;
+	int frames = game == "ff4" ? 390 : game == "rs3" ? 350 : game == "dq12" ? 370 : 380;
 	start(rom, root, "200");
 	for(int i = 0; i < frames; ++i) {
 		int k = (i - 85) % 55;
-		step(game == "ct" || i < 85 ? 0 : k < 3 ? Start : k >= 25 && k < 28 ? A : 0);
+		if(game == "dq12") step(i >= 195 && i < 198 ? Start : 0);
+		else step(game == "ct" || i < 85 ? 0 : k < 3 ? Start : k >= 25 && k < 28 ? A : 0);
 	}
 	auto menu = save();
 	retro_unload_game();
@@ -98,7 +104,72 @@ int main(int argc, char** argv)
 		}
 	};
 
-	compare(game.c_str(), menu);
+	if(game == "dq12") {
+		// Use one cached profile for both adventures. Stop at name entry.
+		for(bool second : {false, true}) {
+			load("100", menu);
+			for(int i = 0; i < 460; ++i) {
+				step(second && i >= 5 && i < 8 ? Down : i >= 40 && (i - 40) % 50 < 3 ? A : 0);
+			}
+			auto scene = save();
+			retro_unload_game();
+			compare(second ? "DQ II" : "DQ I", scene);
+		}
+	} else {
+		compare(game.c_str(), menu);
+	}
+
+	if(game == "sd2" && argc == 5 && !std::strcmp(argv[4], "--river")) {
+		// Follow the introduction to the first river crossing.
+		start(rom, root, "400");
+		for(int i = 0; i < 1300; ++i) {
+			unsigned button = 0;
+			for(int t : {85, 195, 310, 430, 540}) if(i >= t && i < t + 4) button = Start;
+			for(int t : {270, 370, 480, 620, 790}) if(i >= t && i < t + 4) button = B;
+			step(button);
+		}
+		for(int i = 0; i < 1970; ++i)
+			step(i >= 5 && i < 8 ? Toggle : i >= 22 && (i - 22) % 20 < 3 ? B : 0);
+		checkPlayback();
+		step(Toggle);
+		for(int i = 1; i < 720; ++i)
+			step(i < 10 ? 0 : i < 200 ? Down : i < 330 ? Left : i < 438 ? Down :
+				i < 450 ? 0 : i < 690 ? Right : 0);
+		auto river = save();
+		retro_unload_game();
+		std::vector<int16_t> idle;
+		for(bool walk : {false, true}) {
+			load("400", river);
+			capture = true;
+			for(int i = 0; i < 240; ++i) {
+				step(i == 1 ? Toggle : !walk || i < 10 || i >= 220 ? 0 :
+					(i - 10) % 30 < 15 ? Down | Left : Up | Right);
+			}
+			checkPlayback();
+			if(!walk) idle = pcm;
+			else {
+				// The resampler's starting phase can differ after a reload.
+				// Compare energy over five frames, not individual samples.
+				// A splash can also replace an existing DSP voice.
+				constexpr size_t window = 7340;
+				auto energy = [](const std::vector<int16_t>& audio, size_t block) {
+					double sum = 0;
+					for(size_t i = block * window; i < (block + 1) * window; ++i)
+						sum += double(audio.at(i)) * audio[i];
+					return sum;
+				};
+				for(size_t block : {1, 5, 7, 9, 11, 13}) {
+					double baseline = energy(idle, block);
+					double change = std::abs(energy(pcm, block) - baseline) / std::max(1.0, baseline);
+					std::printf("River block %zu energy change %.5f\n", block, change);
+					bool splash = block == 5 || block == 9 || block == 13;
+					if(splash ? change < 0.015 : change > 0.012)
+						throw std::runtime_error("Unexpected river effects");
+				}
+			}
+			retro_unload_game();
+		}
+	}
 
 	// Run through effects and the next transfer with analysis disabled.
 	load("400", menu);

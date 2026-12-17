@@ -5,7 +5,7 @@
 
 namespace SnesAudio
 {
-enum class Protocol { Echo, Echo7, Chun, InvertedEcho, Counter8, DualEcho, ToggleEcho, Ikum, SplitEcho, ByteEcho, EchoE0, Count };
+enum class Protocol { Echo, Echo7, Chun, InvertedEcho, Counter8, DualEcho, ToggleEcho, Ikum, SplitEcho, ByteEcho, EchoE0, PacketCounter, Count };
 enum class Phase { Ready, WaitIdle, Acknowledge, Release };
 
 struct Command

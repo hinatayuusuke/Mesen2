@@ -30,6 +30,9 @@ CASES = {
     "ff4": ("EAC14578B3465FFCE874119005F9B244E8565A79", "stage4_audio", "ByteEcho", ""),
     "rs3": ("ED50AC054F664175A2004D3B7423DAAD3021FB7B", "stage4_audio", "EchoE0", ""),
     "ct": ("A82F0FBA9BB111FFD0A878853A4563917D9B67BB", "stage4_audio", "EchoE0", ""),
+    "sd2": ("B78A9A844D165345631CEA1B5246C8FCBCDBC162", "stage4_audio", "EchoPort0", "--river"),
+    "dq12": ("1C0C6D78BF2BC29160ADF48B17EBF5A5BC46230E", "stage4_audio", "PacketCounter", ""),
+    "dq3": ("B711341E4B1022D7645C5313840874AEBC01B7B7", "stage4_audio", "Counter8", ""),
 }
 
 
