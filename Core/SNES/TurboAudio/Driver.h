@@ -5,7 +5,7 @@
 
 namespace SnesAudio
 {
-enum class Protocol { Echo, Echo7, Chun, InvertedEcho, Counter8, DualEcho, ToggleEcho, Ikum, SplitEcho, ByteEcho, EchoE0, PacketCounter, Count };
+enum class Protocol { Echo, Echo7, Chun, InvertedEcho, Counter8, DualEcho, ToggleEcho, Ikum, SplitEcho, ByteEcho, EchoE0, PacketCounter, RotatingClear, AlternatingClear, Count };
 enum class Phase { Ready, WaitIdle, Acknowledge, Release };
 
 struct Command
@@ -49,6 +49,7 @@ protected:
 	std::deque<Command> _commands;
 	Phase _phase = Phase::Ready;
 	uint64_t _phaseStart = 0;
+	uint8_t _initialReply = 0;
 
 	void MarkWrite(const SpcState& state)
 	{
@@ -181,6 +182,7 @@ public:
 			auto& cmd = _commands.front();
 			if(_phase == Phase::Ready) {
 				_phaseStart = s.Cycle;
+				_initialReply = s.OutputReg[0];
 				_phase = Phase::WaitIdle;
 			}
 			if(_phase == Phase::WaitIdle && Idle(s, cmd)) {

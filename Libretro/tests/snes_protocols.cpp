@@ -122,6 +122,44 @@ static void detect()
 		else packets.expect(Protocol::PacketCounter);
 	}
 
+	Trace rotating;
+	rotating.S.OutputReg[1] = 0xEE;
+	rotating.write(0, 0xAF);
+	rotating.write(1, 0);
+	rotating.S.OutputReg[1] = 0;
+	for(int i = 0; i < 16; ++i) {
+		rotating.S.OutputReg[0] = i;
+		rotating.write(2, 0xFF);
+		rotating.write(3, 0);
+		rotating.write(0, i);
+		rotating.write(1, 0);
+	}
+	require(!rotating.finish(), "missing zero word");
+	rotating.write(0, 0);
+	rotating.write(1, 0);
+	rotating.expect(Protocol::RotatingClear);
+
+	for(bool valid : {false, true}) {
+		Trace alternating;
+		auto& s = alternating.S;
+		s.OutputReg[1] = 0xEE;
+		s.OutputReg[2] = 0xFF;
+		for(int i = 0; i <= 16; ++i) {
+			alternating.write(2, 0xAA);
+			alternating.write(3, 0xBB);
+			uint8_t token = valid && (i & 1) ? 2 : 1;
+			alternating.write(0, token);
+			s.OutputReg[0] = token;
+			s.OutputReg[1] = 0;
+			s.NewCpuRegs[0] = 0;
+		}
+		s.OutputReg[2] = 0x78;
+		s.OutputReg[3] = 0x9A;
+		alternating.write(0, 0x8B);
+		if(valid) alternating.expect(Protocol::AlternatingClear);
+		else require(!alternating.finish(), "missing alternating replies");
+	}
+
 	Trace chun;
 	memcpy(chun.S.OutputReg, "SOFT", 4);
 	memcpy(chun.S.NewCpuRegs, "Chun", 4);
@@ -203,6 +241,25 @@ static void playback()
 {
 	SpcState s = {};
 	SpcState player = {};
+	// The player starts after a poll, with the clear still pending.
+	// Sending immediately would lose the sound, even with an empty latch.
+	for(auto kind : {Protocol::RotatingClear, Protocol::AlternatingClear}) {
+		auto driver = Lookup(kind).Create();
+		driver->Playing = true;
+		uint8_t port = kind == Protocol::RotatingClear ? 2 : 0;
+		driver->Write({s, port, 2, 0, false});
+		SpcState receiver = {};
+		receiver.OutputReg[0] = 0xFF;
+		bool received = false;
+		require(driver->Advance(receiver, 100, 80, [&](uint64_t at) {
+			if(at <= 16) require(!receiver.NewCpuRegs[port], "sound sent before clear");
+			if(receiver.NewCpuRegs[port] == 2) received = true;
+			receiver.OutputReg[0] = 0;
+			receiver.NewCpuRegs[port] = receiver.CpuRegs[port] = 0;
+			receiver.Cycle = at;
+		}) && received, "missing effect after player counter wrap");
+	}
+
 	ToggleEcho toggle;
 	toggle.Playing = true;
 	s.OutputReg[2] = player.OutputReg[2] = 0x68;

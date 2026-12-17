@@ -1,5 +1,6 @@
 #pragma once
 #include "Echo.h"
+#include "AutoClear.h"
 #include "PacketCounter.h"
 #include "EchoE0.h"
 #include "ByteEcho.h"
@@ -34,6 +35,8 @@ inline constexpr Entry Drivers[] = {
 	Register<ByteEcho>(Protocol::ByteEcho),
 	Register<EchoE0>(Protocol::EchoE0, EchoE0::Detect),
 	Register<PacketCounter>(Protocol::PacketCounter, PacketCounter::Detect),
+	Register<RotatingClear>(Protocol::RotatingClear, RotatingClear::Detect),
+	Register<AlternatingClear>(Protocol::AlternatingClear, AlternatingClear::Detect),
 	Register<SplitEcho>(Protocol::SplitEcho, SplitEcho::Detect),
 	Register<Ikum>(Protocol::Ikum, Ikum::Detect),
 	Register<DualEcho>(Protocol::DualEcho, DualEcho::Detect),

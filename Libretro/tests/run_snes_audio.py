@@ -33,6 +33,8 @@ CASES = {
     "sd2": ("B78A9A844D165345631CEA1B5246C8FCBCDBC162", "stage4_audio", "EchoPort0", "--river"),
     "dq12": ("1C0C6D78BF2BC29160ADF48B17EBF5A5BC46230E", "stage4_audio", "PacketCounter", ""),
     "dq3": ("B711341E4B1022D7645C5313840874AEBC01B7B7", "stage4_audio", "Counter8", ""),
+    "smt": ("8166E1A1FF7812EEA85B3225C1C866C151F516F7", "stage4_audio", "RotatingClear", ""),
+    "smt2": ("84BB8A37B2575762D825D820D76175071BEE1CA2", "stage4_audio", "AlternatingClear", ""),
 }
 
 

@@ -57,9 +57,12 @@ int main(int argc, char** argv)
 	initHost(root);
 	retro_set_environment(options);
 
-
 	// Stop at a reproducible scene without further controller input.
-	int frames = game == "ff4" ? 390 : game == "rs3" ? 350 : game == "dq12" ? 370 : 380;
+	int frames = 380;
+	if(game == "ff4") frames = 390;
+	if(game == "rs3") frames = 350;
+	if(game == "dq12") frames = 370;
+	if(game == "smt" || game == "smt2") frames = 1590;
 	start(rom, root, "200");
 	for(int i = 0; i < frames; ++i) {
 		int k = (i - 85) % 55;
@@ -117,6 +120,32 @@ int main(int argc, char** argv)
 		}
 	} else {
 		compare(game.c_str(), menu);
+	}
+
+	if(game == "smt" || game == "smt2") {
+		// A clear between two SPC polls used to swallow the first
+		// two button sounds in I and the first in II at 4x.
+		std::vector<int16_t> idle;
+		for(bool press : {false, true}) {
+			load("400", menu);
+			capture = true;
+			for(int i = 0; i < 195; ++i)
+				step(i >= 1 && i < 4 ? Toggle : press && i >= 25 && (i - 25) % 20 < 3 ? A : 0);
+			checkPlayback();
+			if(!press) idle = pcm;
+			else {
+				for(unsigned n = 0; n < 3; ++n) {
+					unsigned t = game == "smt" ? 25 + 20 * n : 45 + 60 * n;
+					double quiet = 0, sound = 0;
+					for(unsigned i = 1467 * t; i < 1467 * (t + 8); ++i) {
+						quiet += double(idle.at(i)) * idle[i];
+						sound += double(pcm.at(i)) * pcm[i];
+					}
+					if(sound < 1.3 * quiet || !sound) throw std::runtime_error("Missing button sound");
+				}
+			}
+			retro_unload_game();
+		}
 	}
 
 	if(game == "sd2" && argc == 5 && !std::strcmp(argv[4], "--river")) {
