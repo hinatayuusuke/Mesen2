@@ -71,6 +71,32 @@ static void detect()
 	unrelated.words(1, true);
 	require(!unrelated.finish(), "F0 alone is not Echo7");
 
+	Trace bytes;
+	for(unsigned i = 1; i <= 20; ++i) {
+		bytes.write(2, 7);
+		bytes.write(0, i);
+		bytes.S.OutputReg[0] = i;
+	}
+	require(!bytes.finish(), "unfinished byte loader");
+	bytes.write(1, 0);
+	bytes.write(0, 21);
+	bytes.S.OutputReg[0] = 21;
+	bytes.write(1, 0);
+	bytes.write(0, 0);
+	bytes.write(1, 0);
+	bytes.expect(Protocol::ByteEcho);
+
+	Trace late;
+	late.S.OutputReg[0] = late.S.NewCpuRegs[0] = 0x6C;
+	late.write(1, 0xE0);
+	late.write(0, 0xE0);
+	require(!late.finish(), "E0 without EE");
+	late.S.NewCpuRegs[0] = 0x6C;
+	late.S.OutputReg[1] = 0xEE;
+	late.write(1, 0xE0);
+	late.write(0, 0xE0);
+	late.expect(Protocol::EchoE0);
+
 	Trace chun;
 	memcpy(chun.S.OutputReg, "SOFT", 4);
 	memcpy(chun.S.NewCpuRegs, "Chun", 4);
@@ -271,5 +297,5 @@ int main()
 	detect();
 	playback();
 	recovery();
-	std::puts("PASS 9 SNES protocols, malformed transfers, retries and recovery limit");
+	std::printf("PASS %zu SNES protocols, malformed transfers, retries and recovery limit\n", std::size(Drivers));
 }

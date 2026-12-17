@@ -3,8 +3,10 @@
 
 namespace SnesAudio
 {
-class Echo final : public PortZero
+class Echo : public PortZero
 {
+protected:
+	explicit Echo(Protocol kind) : PortZero(kind) {}
 public:
 	static constexpr const char* Profile = "EchoPort0 WordPorts23 ReleaseZero";
 	Echo() : PortZero(Protocol::Echo) {}

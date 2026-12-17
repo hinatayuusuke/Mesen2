@@ -27,6 +27,9 @@ CASES = {
     "darkhalf": ("70F4E9C39EEEFC00DFB35E77C604372B305AAE03", "darkhalf_audio", "ToggleEcho", ""),
     "feda": ("33ABD6C2EB5DBC55028A3C830CB51C5D4B1B9918", "feda_audio", "IKUM0507", "--map"),
     "kmt": ("B1D350FDE1AD200D7C331906C3A6FEF7D97A7A97", "kmt_audio", "SplitEcho", ""),
+    "ff4": ("EAC14578B3465FFCE874119005F9B244E8565A79", "stage4_audio", "ByteEcho", ""),
+    "rs3": ("ED50AC054F664175A2004D3B7423DAAD3021FB7B", "stage4_audio", "EchoE0", ""),
+    "ct": ("A82F0FBA9BB111FFD0A878853A4563917D9B67BB", "stage4_audio", "EchoE0", ""),
 }
 
 
@@ -85,6 +88,8 @@ def run_case(tmp, images, key, extended):
     cmd = [tmp / ("snes_recovery" if recovery else host)]
     if key in ("ffv", "rs1"):
         cmd.append("--" + key)
+    elif host == "stage4_audio":
+        cmd.append(key)
     cmd.extend([images[sha], folder])
     if recovery:
         cmd.append(stale_cache(tmp, sha))
@@ -113,7 +118,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rom_dir", nargs="?", help="local .sfc/.smc directory, searched recursively")
     parser.add_argument("--protocols-only", action="store_true", help="run without ROMs or a built core")
-    parser.add_argument("--require-all", action="store_true", help="fail if any of the 11 revisions is absent")
+    parser.add_argument("--require-all", action="store_true", help="fail if any of the listed revisions is absent")
     parser.add_argument("--extended", action="store_true", help="also run battle, opening and map scenarios")
     parser.add_argument("--core", type=Path, default=ROOT / "mesen2_turbo_libretro.so")
     parser.add_argument("--jobs", type=int, default=1)

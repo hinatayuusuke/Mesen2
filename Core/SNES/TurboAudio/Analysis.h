@@ -1,5 +1,7 @@
 #pragma once
 #include "Echo.h"
+#include "EchoE0.h"
+#include "ByteEcho.h"
 #include "Echo7.h"
 #include "Chun.h"
 #include "InvertedEcho.h"
@@ -28,6 +30,8 @@ constexpr Entry Register(Protocol kind, bool (*detect)(const Signal&) = nullptr)
 // Preserve the original on-disk names. Echo is the generic decoder;
 // Echo7 is distinguished by a sequenced transfer, not a single write.
 inline constexpr Entry Drivers[] = {
+	Register<ByteEcho>(Protocol::ByteEcho),
+	Register<EchoE0>(Protocol::EchoE0, EchoE0::Detect),
 	Register<SplitEcho>(Protocol::SplitEcho, SplitEcho::Detect),
 	Register<Ikum>(Protocol::Ikum, Ikum::Detect),
 	Register<DualEcho>(Protocol::DualEcho, DualEcho::Detect),
@@ -54,6 +58,7 @@ class Analysis
 	uint8_t _mask = 0;
 	uint8_t _token = 0;
 	unsigned _words = 0;
+	unsigned _bytes = 0;
 	bool _confirmed = false;
 	unsigned _retries = 0;
 	static constexpr unsigned RetryLimit = 3;
@@ -63,7 +68,7 @@ public:
 	void Restart()
 	{
 		_probe.reset();
-		_retries = _words = _token = 0;
+		_retries = _bytes = _words = _token = 0;
 		_confirmed = false;
 	}
 
@@ -73,7 +78,7 @@ public:
 	{
 		_probe.reset();
 		_confirmed = false;
-		_words = _token = _mask = 0;
+		_bytes = _words = _token = _mask = 0;
 	}
 
 	void Reject()
@@ -101,6 +106,10 @@ public:
 			if(!signature && Echo7::Terminator(input, _words) && ack == _token) {
 				signature = &Lookup(Protocol::Echo7);
 			}
+			bool byte = !state.RomEnabled && input.Mask == 4 && ack == _token &&
+				state.NewCpuRegs[0] == ack && value == uint8_t(ack + 1);
+			_bytes = byte ? std::min(16u, _bytes + 1) : 0;
+			if(!signature && _bytes == 16) signature = &Lookup(Protocol::ByteEcho);
 			bool word = !state.RomEnabled && input.Mask == 0x0C && ack == _token && value == uint8_t(ack + 1);
 			_words = word ? std::min(16u, _words + 1) : 0;
 			_token = value;
