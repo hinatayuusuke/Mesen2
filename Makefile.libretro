@@ -201,6 +201,13 @@ libretro: CXXFLAGS += -D LIBRETRO
 
 all: libretro
 
+Core/SNES/Spc.o Core/SNES/SnesTurboAudio.o: Core/SNES/SnesTurboAudio.h
+Core/SNES/SnesTurboAudio.o: $(wildcard Core/SNES/TurboAudio/*.h) Core/SNES/IkumSequencer.h
+
+.PHONY: test-snes-audio
+test-snes-audio: libretro
+	python3 Libretro/tests/run_snes_audio.py "$(ROM_DIR)" --core "$(SHAREDLIB)" $(SNES_TEST_FLAGS)
+
 ifeq ($(platform),libnx)
 libretro: $(LIBRETROOBJ) $(SEVENZIPOBJ) $(LUAOBJ) $(UTILOBJ) $(COREOBJ)
 	$(AR) rcs $(STATICLIB) $^

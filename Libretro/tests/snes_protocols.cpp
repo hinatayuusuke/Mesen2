@@ -1,0 +1,275 @@
+// Standalone port traces. No commercial ROM or frontend required.
+#include "SNES/TurboAudio/Analysis.h"
+#include <set>
+
+using namespace SnesAudio;
+
+static void require(bool ok, const char* what)
+{
+	if(!ok) throw std::runtime_error(what);
+}
+
+struct Trace
+{
+	Analysis Scanner;
+	SpcState S = {};
+	Protocol Current = Protocol::Count;
+	bool Auto = true;
+	bool Sender = false;
+
+	void write(uint8_t port, uint8_t value)
+	{
+		S.Cycle += 10;
+		Scanner.Observe(S, port, value, Sender, Auto, Current);
+		S.NewCpuRegs[port] = value;
+	}
+
+	std::unique_ptr<Driver> finish() { return Scanner.Candidate(S, 1000, 8000); }
+
+	void expect(Protocol kind)
+	{
+		auto driver = finish();
+		require(driver && driver->Kind == kind, Lookup(kind).Profile);
+	}
+
+	void words(unsigned count, bool seven)
+	{
+		for(unsigned i = 1; i <= count; ++i) {
+			write(2, 0x30);
+			write(3, 0x10);
+			write(0, i);
+			S.OutputReg[0] = i;
+		}
+		S.OutputReg[1] = seven ? 2 : 0;
+		write(1, seven ? 0xF0 : 0);
+		write(0, seven ? 0xF0 : 0);
+	}
+
+	void effect(uint8_t value)
+	{
+		write(1, value);
+		S.OutputReg[1] = value;
+	}
+};
+
+static void detect()
+{
+	std::set<std::string> profiles;
+	for(const auto& entry : Drivers) {
+		require(entry.Create()->Kind == entry.Kind && profiles.insert(entry.Profile).second, "registry");
+	}
+	Trace shortLoad;
+	shortLoad.words(15, false);
+	require(!shortLoad.finish(), "accepted short upload");
+	Trace echo;
+	echo.words(16, false);
+	echo.expect(Protocol::Echo);
+	Trace echo7;
+	echo7.words(16, true);
+	echo7.expect(Protocol::Echo7);
+	Trace unrelated;
+	unrelated.words(1, true);
+	require(!unrelated.finish(), "F0 alone is not Echo7");
+
+	Trace chun;
+	memcpy(chun.S.OutputReg, "SOFT", 4);
+	memcpy(chun.S.NewCpuRegs, "Chun", 4);
+	chun.write(1, 'h');
+	chun.write(2, 'u');
+	chun.write(3, 'n');
+	chun.write(0, 0);
+	for(int i = 0; i < 2; ++i) {
+		chun.write(1, 4);
+		chun.write(0, 1 - i);
+		chun.S.OutputReg[0] = i ? 0 : 0x80;
+		if(!i) require(!chun.finish(), "single Chun command");
+	}
+	chun.expect(Protocol::Chun);
+
+	Trace counter;
+	counter.S.RomEnabled = true;
+	counter.S.OutputReg[2] = 0x61;
+	counter.S.OutputReg[3] = 0x74;
+	counter.S.OutputReg[0] = 0xF0;
+	for(int i = 0; i < 16; ++i) {
+		counter.write(1, 2);
+		counter.write(2, 3);
+		counter.write(3, 4);
+		counter.write(0, uint8_t(0xF1 + i));
+		if(i == 15) require(!counter.finish(), "unacknowledged counter wrap");
+		counter.S.OutputReg[0] = counter.S.NewCpuRegs[0];
+	}
+	counter.expect(Protocol::Counter8);
+
+	Trace inverted;
+	inverted.S.OutputReg[2] = inverted.S.OutputReg[3] = 0xAA;
+	for(uint8_t id : {0x82, 0x02}) {
+		inverted.write(0, id);
+		inverted.S.OutputReg[0] = id ^ 0x80;
+		inverted.write(0, id);
+		if(id == 0x82) {
+			inverted.write(0, id);
+			require(!inverted.finish(), "counted retry twice");
+		}
+	}
+	inverted.expect(Protocol::InvertedEcho);
+
+	Trace dual;
+	dual.S.OutputReg[2] = 0xDD;
+	dual.S.OutputReg[3] = 0xEE;
+	dual.write(0, 0xF0);
+	dual.write(0, 0);
+	require(!dual.finish(), "idle zero is not a sound");
+	dual.write(1, 7);
+	dual.S.OutputReg[1] = 7;
+	dual.write(1, 0);
+	dual.expect(Protocol::DualEcho);
+
+	Trace toggle;
+	toggle.S.OutputReg[2] = 0x68;
+	toggle.S.OutputReg[3] = 9;
+	toggle.effect(0x80);
+	require(!toggle.finish(), "single toggle");
+	toggle.effect(0);
+	toggle.expect(Protocol::ToggleEcho);
+
+	Trace ikum;
+	ikum.S.RomEnabled = true;
+	ikum.S.OutputReg[1] = 0xBB;
+	ikum.S.NewCpuRegs[0] = ikum.S.OutputReg[0] = 2;
+	ikum.write(0, 0x85);
+	ikum.S.NewCpuRegs[0] = 2;
+	require(!ikum.finish(), "missing IKUM sender");
+	ikum.Sender = true;
+	ikum.write(0, 0x85);
+	ikum.write(0, 2);
+	auto cpu = ikum.finish();
+	require(cpu && cpu->Kind == Protocol::Ikum && !cpu->Matched(), "IKUM needs sequencer evidence");
+}
+
+// Verify the isolated sender as well as the passive classifier.
+static void playback()
+{
+	SpcState s = {};
+	SpcState player = {};
+	ToggleEcho toggle;
+	toggle.Playing = true;
+	s.OutputReg[2] = player.OutputReg[2] = 0x68;
+	s.OutputReg[3] = player.OutputReg[3] = 9;
+	toggle.Write({s, 1, 0x80, 2, false});
+	s.OutputReg[1] = s.NewCpuRegs[1] = 0x80;
+	toggle.Write({s, 1, 0, 2, false});
+	std::vector<uint8_t> played;
+	require(toggle.Advance(player, 100, 40, [&](uint64_t at) {
+		if(player.OutputReg[1] != player.NewCpuRegs[1]) {
+			played.push_back(player.NewCpuRegs[1]);
+			player.OutputReg[1] = player.NewCpuRegs[1];
+		}
+		player.Cycle = at;
+	}), "toggle handshake");
+	require(played == std::vector<uint8_t>({ 0x80, 0 }), "zero-valued effect dropped");
+
+	SplitEcho split;
+	split.Playing = true;
+	s = {};
+	player = {};
+	split.Write({s, 0, 1, 0, false});
+	s.NewCpuRegs[0] = 1;
+	split.Write({s, 0, 1, 0, false});
+	split.Write({s, 1, 0x1C, 2, false});
+	unsigned sends = 0;
+	require(split.Advance(player, 100, 40, [&](uint64_t at) {
+		if(at < 100) ++sends;
+		memcpy(player.OutputReg, player.NewCpuRegs, 4);
+		player.Cycle = at;
+	}), "split port acknowledgement");
+	require(sends == 2 && player.OutputReg[1] == 0x1C, "split command retry");
+
+	// A sequence crossing FF -> 00 must not accidentally end a load.
+	Trace stream;
+	stream.S.OutputReg[0] = 0xAA;
+	stream.S.OutputReg[1] = 0xBB;
+	stream.S.OutputReg[3] = 0x20;
+	stream.write(2, 0);
+	stream.write(3, 0x22);
+	stream.write(1, 1);
+	stream.write(0, 0xCC);
+	stream.S.OutputReg[0] = 0xCC;
+	for(unsigned i = 0; i <= 256; ++i) {
+		stream.write(0, uint8_t(i));
+		stream.write(1, 7);
+		stream.S.OutputReg[0] = uint8_t(i);
+	}
+	require(!stream.finish(), "zero ended transfer");
+	stream.write(2, 0);
+	stream.write(3, 7);
+	stream.write(1, 0);
+	stream.write(0, 4);
+	require(!stream.finish(), "unacknowledged song restart");
+	stream.write(3, 0x20);
+	stream.write(0, 1);
+	stream.S.OutputReg[0] = 1;
+	stream.S.OutputReg[1] = 0;
+	stream.expect(Protocol::SplitEcho);
+}
+
+static void recovery()
+{
+	Trace stale;
+	stale.Current = Protocol::Echo;
+	stale.S.NewCpuRegs[3] = stale.S.OutputReg[3] = 0x20;
+	stale.S.NewCpuRegs[0] = stale.S.OutputReg[0] = 1;
+	stale.Auto = false;
+	stale.effect(0x1C);
+	stale.effect(0x44);
+	require(!stale.finish(), "read-only mode learned a profile");
+	stale.Auto = true;
+	for(int attempt = 0; attempt < 4; ++attempt) {
+		stale.effect(0x1C);
+		require(!stale.finish(), "one reply replaced a cache");
+		stale.effect(0x44);
+		auto candidate = stale.finish();
+		if(attempt < 3) {
+			require(candidate && candidate->Kind == Protocol::SplitEcho &&
+				stale.Scanner.Prefer(*candidate, Echo(), stale.S), "cached Echo not corrected");
+			stale.Scanner.Reject();
+		} else require(!candidate && stale.Scanner.Exhausted(), "unbounded reanalysis");
+	}
+	stale.Scanner.Restart();
+	require(!stale.Scanner.Exhausted(), "analysis not reset");
+
+	SpcState s = {};
+	SplitEcho loader;
+	loader.Write({s, 3, 0x80, 8, false});
+	require(!loader.CanVerify(s) && loader.TimedOut(4100, 5000, 4000), "stuck upload");
+	ToggleEcho pending;
+	s.OutputReg[2] = 0x68;
+	s.OutputReg[3] = 9;
+	pending.Write({s, 1, 0x80, 2, false});
+	s.NewCpuRegs[1] = 0x80;
+	pending.EndFrame(s);
+	require(pending.TimedOut(1100, 1000, 4000), "missing live acknowledgement");
+	SplitEcho song;
+	int16_t music[] = { 12, -12 }, silence[] = { 0, 0 };
+	song.WatchSong();
+	require(song.CheckSong(music, 2, silence, 2, 4), "short delay");
+	require(song.CheckSong(silence, 2, silence, 2, 4), "legitimate silence");
+	require(song.CheckSong(music, 2, silence, 2, 4), "delay after silence");
+	require(!song.CheckSong(music, 2, silence, 2, 4), "missing song restart");
+	song.WatchSong();
+	require(song.CheckSong(music, 2, music, 2, 4), "song restart");
+
+	SplitEcho stalled;
+	stalled.Playing = true;
+	s.NewCpuRegs[1] = 0;
+	stalled.Write({s, 1, 7, 2, false});
+	require(!stalled.Advance(s, 300, 100, [&](uint64_t at) { s.Cycle = at; }), "missing player reply");
+}
+
+int main()
+{
+	detect();
+	playback();
+	recovery();
+	std::puts("PASS 9 SNES protocols, malformed transfers, retries and recovery limit");
+}

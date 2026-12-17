@@ -1,0 +1,25 @@
+name: SNES audio protocols
+on:
+  push:
+    branches: [mesence-turbo-libretro]
+    paths:
+      - 'Core/SNES/**'
+      - 'Libretro/tests/**'
+      - 'Makefile.libretro'
+      - '.github/workflows/snes-audio.yml'
+  pull_request:
+    branches: [mesence-turbo-libretro]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check audio drivers without ROMs
+        run: python3 Libretro/tests/run_snes_audio.py --protocols-only

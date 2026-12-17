@@ -212,11 +212,15 @@ static void test(const std::string& rom, const fs::path& dir, bool ff, bool full
 int main(int argc, char** argv)
 {
 	if(argc != 4 && argc != 5) return 2;
+	const bool ff = !std::strcmp(argv[1], "--ffv");
+	const bool rs = !std::strcmp(argv[1], "--rs1");
+	const bool battleTest = argc == 5 && !std::strcmp(argv[4], "--battle");
+	if(argc == 5 && (!battleTest || rs)) return 2;
 	const auto root = fs::absolute(argv[3]);
 	initHost(root);
 	retro_set_environment(options);
-	test(fs::absolute(argv[2]).string(), root / "rs1", false, false);
-	test(fs::absolute(argv[1]).string(), root / "ffv", true, argc == 5 && !std::strcmp(argv[4], "--battle"));
+	if(!ff) test(fs::absolute(argv[2]).string(), root / "rs1", false, false);
+	if(!rs) test(fs::absolute(argv[ff ? 2 : 1]).string(), root / "ffv", true, battleTest);
 	retro_deinit();
 	std::puts("PASS SNES clocks, game state, commands, analysis and profile reuse");
 }
