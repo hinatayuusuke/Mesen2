@@ -22,7 +22,7 @@ public:
 	// Never snapshot a partially consumed command or a data block.
 	bool CanSync(const SpcState& s) const override
 	{
-		return Driver::CanSync(s) && !s.NewCpuRegs[0] && !s.NewCpuRegs[1];
+		return Driver::CanSync(s) && !s.NewCpuRegs[0] && !s.OutputReg[1];
 	}
 
 	// A fourfold speedup can enqueue a burst of four-word volume updates

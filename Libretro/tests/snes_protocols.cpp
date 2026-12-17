@@ -221,6 +221,47 @@ static void detect()
 	ticket.write(3, 1);
 	ticket.expect(Protocol::ReplyStrobe);
 
+	Trace resident;
+	memcpy(resident.S.OutputReg, "\xAA\xBB", 2);
+	resident.write(1, 0xFF);
+	resident.write(2, 0);
+	resident.write(3, 0x3C);
+	resident.write(0, 0xCC);
+	for(int i = 0; i < 17; ++i) {
+		resident.write(1, i);
+		resident.write(0, i);
+		resident.S.OutputReg[0] = i;
+	}
+	resident.write(1, 0);
+	resident.write(2, 0);
+	resident.write(3, 0);
+	resident.write(0, 18);
+	resident.expect(Protocol::ResidentEcho);
+
+	Trace twins;
+	twins.S.RomEnabled = true;
+	twins.S.OutputReg[2] = 0xCD;
+	twins.S.OutputReg[3] = 0xEF;
+	for(int i = 0; i < 2; ++i) {
+		twins.write(2, 4);
+		twins.write(3, 4);
+		twins.write(2, 0);
+		twins.write(3, 0);
+	}
+	twins.expect(Protocol::TwinStrobe);
+
+	Trace inverse;
+	memcpy(inverse.S.OutputReg, "\x80\x00\x65\x87", 4);
+	for(int i = 0; i < 16; ++i) {
+		inverse.write(2, 1);
+		if(i) inverse.write(3, 5);
+		inverse.write(0, 0x80);
+		inverse.write(0, 0);
+	}
+	inverse.S.Cycle += 35000;
+	auto complete = inverse.Scanner.Candidate(inverse.S, 680000, 8000000);
+	require(complete && complete->Kind == Protocol::InverseWord, "inverse word loader");
+
 	Trace chun;
 	memcpy(chun.S.OutputReg, "SOFT", 4);
 	memcpy(chun.S.NewCpuRegs, "Chun", 4);

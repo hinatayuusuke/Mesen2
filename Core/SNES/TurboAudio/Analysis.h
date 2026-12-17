@@ -1,5 +1,8 @@
 #pragma once
 #include "Echo.h"
+#include "ResidentEcho.h"
+#include "TwinStrobe.h"
+#include "InverseWord.h"
 #include "Countdown.h"
 #include "MusicLatch.h"
 #include "FrameEcho.h"
@@ -40,6 +43,9 @@ inline constexpr Entry Drivers[] = {
 	Register<MusicLatch>(Protocol::MusicLatch, MusicLatch::Detect),
 	Register<FrameEcho>(Protocol::FrameEcho, FrameEcho::Detect),
 	Register<ReplyStrobe>(Protocol::ReplyStrobe, ReplyStrobe::Detect),
+	Register<ResidentEcho>(Protocol::ResidentEcho, ResidentEcho::Detect),
+	Register<TwinStrobe>(Protocol::TwinStrobe, TwinStrobe::Detect),
+	Register<InverseWord>(Protocol::InverseWord, InverseWord::Detect),
 	Register<ByteEcho>(Protocol::ByteEcho),
 	Register<EchoE0>(Protocol::EchoE0, EchoE0::Detect),
 	Register<PacketCounter>(Protocol::PacketCounter, PacketCounter::Detect),

@@ -58,6 +58,8 @@ int main(int argc, char** argv)
 	const Scene scenes[] = {
 		{"bak", 1210, true}, {"ben", 500, false},
 		{"law", 1490, true}, {"ogre", 900, true},
+		{"eln", 520, false}, {"est", 1050, true},
+		{"oni", 1440, true}, {"len", 2350, false},
 	};
 	auto scene = std::find_if(std::begin(scenes), std::end(scenes),
 		[&](const Scene& test) { return game == test.Key; });
@@ -83,6 +85,9 @@ int main(int argc, char** argv)
 		if(!retro_unserialize(state.data(), state.size())) throw std::runtime_error("Load failed");
 	};
 	auto compare = [&](const char* scene, const std::vector<uint8_t>& state) {
+		// The next scripted sound in Lennus starts at game frame 3444.
+		// Keep the same musical passage at all speeds, including 4x.
+		const int duration = game == "len" ? 260 : 320;
 		std::vector<int16_t> reference;
 		std::vector<uint8_t> atDouble;
 		for(auto rate : {"100", "150", "200", "250", "300", "400"}) {
@@ -90,10 +95,10 @@ int main(int argc, char** argv)
 			for(int i = 0; i < 30; ++i) step();
 			capture = true;
 			unsigned speed = std::stoul(rate);
-			for(int i = 0; i < 320; ++i) step(i < 3 && speed > 100 ? Toggle : 0);
+			for(int i = 0; i < duration; ++i) step(i < 3 && speed > 100 ? Toggle : 0);
 			if(speed == 100) {
 				reference = pcm;
-				for(int i = 0; i < 320; ++i) step();
+				for(int i = 0; i < duration; ++i) step();
 				atDouble = save();
 			} else {
 				checkPlayback();

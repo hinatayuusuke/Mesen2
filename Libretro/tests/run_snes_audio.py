@@ -39,6 +39,10 @@ CASES = {
     "ben": ("05A71B38A66F285564EC8447FF4877DB74387860", "snes_rpg_audio", "MusicLatch", ""),
     "law": ("A4312636BFAC45A21B3E2F4475E5DB622E9FC0E3", "snes_rpg_audio", "FrameEcho", ""),
     "ogre": ("F1BB96D66558EE754F9224FEA3C6DE5D91FBA869", "snes_rpg_audio", "ReplyStrobe", ""),
+    "eln": ("75EF2ADA1E7DF8E9C3AE7F61B032BF54FF8E798A", "snes_rpg_audio", "ResidentEcho", ""),
+    "est": ("FB532E487094037ABA6CFFA0F3D922383E73CB5F", "snes_rpg_audio", "TwinStrobe", ""),
+    "oni": ("CF08381A912A03AA3FF800625CE92FF2756F7AC2", "snes_rpg_audio", "Countdown", ""),
+    "len": ("F06D078E1B7289F990FE9701EB34092577A38CFD", "snes_rpg_audio", "InverseWord", ""),
 }
 
 
