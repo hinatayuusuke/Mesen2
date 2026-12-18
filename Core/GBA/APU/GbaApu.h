@@ -23,6 +23,12 @@ class GbaApu final : public ISerializable
 	static constexpr int MaxSamples = MaxSampleRate * 8 / 60;
 
 private:
+	friend class GbaTurboAudio;
+	bool _muted = false;
+	uint64_t _privateClock = 0;
+	uint64_t Clock() const;
+	void CopyPlaybackState(const GbaApu& source);
+
 	Emulator* _emu = nullptr;
 	GbaConsole* _console = nullptr;
 	GbaDmaController* _dmaController = nullptr;

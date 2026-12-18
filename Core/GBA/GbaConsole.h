@@ -8,6 +8,7 @@
 
 class Emulator;
 class GbaCpu;
+class GbaTurboAudio;
 class GbaPpu;
 class GbaApu;
 class GbaCart;
@@ -67,6 +68,14 @@ private:
 
 	void InitSaveRam(string& gameCode, vector<uint8_t>& romData);
 	void InitCart(VirtualFile& romFile, vector<uint8_t>& romData);
+
+#ifdef LIBRETRO
+	friend class GbaTurboAudio;
+	unique_ptr<GbaTurboAudio> _turbo;
+public:
+	void ConfigureTurbo(unsigned speed, bool analyze, bool playback);
+	bool UsesTurboAudio() const;
+#endif
 
 public:
 	GbaConsole(Emulator* emu);

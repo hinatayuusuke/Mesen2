@@ -188,6 +188,7 @@ public:
 	static GbaThumbOpCategory GetThumbOpCategory(uint16_t opCode);
 
 	GbaCpuState& GetState();
+	const GbaCpuState& PeekState() const { return _state; }
 	uint32_t GetProgramCounter() { return _state.R[15]; }
 	void SetProgramCounter(uint32_t addr, bool thumb);
 
@@ -319,6 +320,12 @@ private:
 	GbaAccessModeVal _memAccessMode[32] = {};
 
 public:
+	// Optional isolated bus for executing audio routines. The debugger still
+	// uses the ordinary one-instruction, non-committing dummy CPU.
+	virtual uint32_t PrivateRead(GbaAccessModeVal mode, uint32_t addr, bool code);
+	virtual void PrivateWrite(GbaAccessModeVal mode, uint32_t addr, uint32_t value);
+	void StartRoutine(const GbaCpuState& state);
+	void StepRoutine();
 	void SetDummyState(GbaCpuState& state);
 	uint32_t GetOperationCount();
 	void LogMemoryOperation(uint32_t addr, uint32_t value, GbaAccessModeVal mode, MemoryOperationType type);

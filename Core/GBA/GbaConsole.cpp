@@ -1,6 +1,9 @@
 #include "pch.h"
 #include "GBA/GbaConsole.h"
 #include "GBA/GbaCpu.h"
+#ifdef LIBRETRO
+#include "GBA/GbaTurboAudio.h"
+#endif
 #include "GBA/GbaPpu.h"
 #include "GBA/GbaControlManager.h"
 #include "GBA/GbaDmaController.h"
@@ -322,11 +325,33 @@ void GbaConsole::Reset()
 	_emu->ReloadRom(true);
 }
 
+#ifdef LIBRETRO
+void GbaConsole::ConfigureTurbo(unsigned speed, bool analyze, bool playback)
+{
+	if(!_turbo && (analyze || playback)) _turbo = std::make_unique<GbaTurboAudio>(*this);
+	if(_turbo) _turbo->Begin(speed, analyze, playback);
+}
+
+bool GbaConsole::UsesTurboAudio() const
+{
+	return _turbo && _turbo->Playing();
+}
+#endif
+
 void GbaConsole::RunFrame()
 {
 	uint32_t frameCount = _ppu->GetFrameCount();
 	uint32_t& newCount = _ppu->GetState().FrameCount;
 
+	#ifdef LIBRETRO
+	if(_turbo && _turbo->Watching() && !_emu->IsDebugging()) {
+		auto& cpu = _cpu->PeekState();
+		while(frameCount == newCount) {
+			_turbo->Observe(cpu);
+			_cpu->Exec<false, false>();
+		}
+	} else
+#endif
 	if(_emu->IsDebugging()) {
 		if(_memoryManager->UseInlineHalt()) {
 			while(frameCount == newCount) {
@@ -351,6 +376,9 @@ void GbaConsole::RunFrame()
 
 	_apu->Run();
 	_apu->PlayQueuedAudio();
+#ifdef LIBRETRO
+	if(_turbo) _turbo->EndFrame();
+#endif
 }
 
 void GbaConsole::ProcessEndOfFrame()
@@ -490,6 +518,9 @@ void GbaConsole::InitializeRam(void* data, uint32_t length)
 
 void GbaConsole::Serialize(Serializer& s)
 {
+	#ifdef LIBRETRO
+	if(!s.IsSaving()) _turbo.reset();
+#endif
 	SV(_cpu);
 	SV(_ppu);
 	SV(_apu);

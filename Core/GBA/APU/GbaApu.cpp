@@ -57,6 +57,35 @@ void GbaApu::Init(Emulator* emu, GbaConsole* console, GbaDmaController* dmaContr
 	});
 }
 
+uint64_t GbaApu::Clock() const
+{
+	return _console ? _console->GetMasterClock() : _privateClock;
+}
+
+// Snapshot at a frame boundary. Keep all channel back-pointers local and
+// never attach the playback APU to a live DMA controller or memory bus.
+void GbaApu::CopyPlaybackState(const GbaApu& source)
+{
+	if(!_soundBuffer) Init(source._emu, nullptr, nullptr, nullptr);
+	_privateClock = source.Clock();
+	_state = source._state;
+	_square1->GetState() = source._square1->GetState();
+	_square2->GetState() = source._square2->GetState();
+	_wave->GetState() = source._wave->GetState();
+	_noise->GetState() = source._noise->GetState();
+	_enabledChannels = source._enabledChannels;
+	_fifo[0] = source._fifo[0];
+	_fifo[1] = source._fifo[1];
+	_powerOnCycle = source._powerOnCycle;
+	_prevClockCount = source._prevClockCount;
+	_rightSample = source._rightSample;
+	_leftSample = source._leftSample;
+	_sampleCount = 0;
+	_sampleRate = source._sampleRate;
+	_filterL = source._filterL;
+	_filterR = source._filterR;
+}
+
 GbaApu::GbaApu()
 {
 }
@@ -69,10 +98,10 @@ GbaApu::~GbaApu()
 template<bool sq1Enabled, bool sq2Enabled, bool waveEnabled, bool noiseEnabled>
 void GbaApu::InternalRun()
 {
-	uint64_t clockCount = _console->GetMasterClock() / 4;
+	uint64_t clockCount = Clock() / 4;
 	if(clockCount == _prevClockCount) {
 		return;
-	} else if(_console->GetPpu()->IsOverclockScanline()) {
+	} else if(_console && _console->GetPpu()->IsOverclockScanline()) {
 		_prevClockCount = clockCount;
 		return;
 	}
@@ -90,7 +119,7 @@ void GbaApu::InternalRun()
 		case 3: bitRateMask = ~7; break;
 	}
 
-	bool enabled = _state.ApuEnabled && !_memoryManager->IsSystemStopped();
+	bool enabled = _state.ApuEnabled && (!_memoryManager || !_memoryManager->IsSystemStopped());
 
 	bool changed = true;
 	while(clocksToRun > 0) {
@@ -184,7 +213,7 @@ void GbaApu::InternalRun()
 
 void GbaApu::PlayQueuedAudio()
 {
-	_soundMixer->PlayAudioBuffer(_soundBuffer, _sampleCount / 2, _sampleRate);
+	if(!_muted) _soundMixer->PlayAudioBuffer(_soundBuffer, _sampleCount / 2, _sampleRate);
 	_sampleCount = 0;
 }
 
@@ -290,7 +319,7 @@ uint8_t GbaApu::ReadRegister(uint32_t addr)
 
 		default:
 			LogDebug("Read unknown sound register: " + HexUtilities::ToHex32(addr));
-			return _memoryManager->GetOpenBus(addr);
+			return _memoryManager ? _memoryManager->GetOpenBus(addr) : 0;
 	}
 }
 
@@ -405,7 +434,7 @@ void GbaApu::WriteRegister(GbaAccessModeVal mode, uint32_t addr, uint8_t value)
 					_square2->ResetLengthCounter();
 					_wave->ResetLengthCounter();
 					_noise->ResetLengthCounter();
-					_powerOnCycle = _memoryManager->GetMasterClock() / 4;
+					_powerOnCycle = Clock() / 4;
 				}
 			}
 			break;
@@ -424,7 +453,7 @@ void GbaApu::WriteRegister(GbaAccessModeVal mode, uint32_t addr, uint8_t value)
 			_state.Bias = (_state.Bias & 0xFE) | ((value & 0x03) << 8);
 
 			if(_sampleCount) {
-				_soundMixer->PlayAudioBuffer(_soundBuffer, _sampleCount / 2, _sampleRate);
+				if(!_muted) _soundMixer->PlayAudioBuffer(_soundBuffer, _sampleCount / 2, _sampleRate);
 				_sampleCount = 0;
 			}
 
@@ -529,12 +558,12 @@ void GbaApu::UpdateSampleRate()
 
 bool GbaApu::IsOddApuCycle()
 {
-	return (((_memoryManager->GetMasterClock() / 4) - _powerOnCycle) & 0x02) != 0;
+	return (((Clock() / 4) - _powerOnCycle) & 0x02) != 0;
 }
 
 uint64_t GbaApu::GetElapsedApuCycles()
 {
-	return (_memoryManager->GetMasterClock() / 4) - _powerOnCycle;
+	return (Clock() / 4) - _powerOnCycle;
 }
 
 GbaApuDebugState GbaApu::GetState()

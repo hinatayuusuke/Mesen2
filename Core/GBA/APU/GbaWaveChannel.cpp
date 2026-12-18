@@ -10,7 +10,7 @@ GbaWaveChannel::GbaWaveChannel(GbaApu* apu, GbaConsole* console)
 	_console = console;
 	_apu = apu;
 
-	_console->InitializeRam(_state.Ram, 0x20);
+	if(_console) _console->InitializeRam(_state.Ram, 0x20);
 }
 
 GbaWaveState& GbaWaveChannel::GetState()

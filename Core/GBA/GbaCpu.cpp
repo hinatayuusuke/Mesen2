@@ -106,7 +106,9 @@ void GbaCpu::ReloadPipeline()
 
 	pipe.ReloadRequested = false;
 	pipe.Fetch.Address = _state.R[15] = _state.R[15] & ~0x01;
+#ifndef DUMMYCPU
 	_prefetch->ForceNonSequential(_state.R[15]);
+#endif
 
 	pipe.Fetch.OpCode = ReadCode(pipe.Mode, pipe.Fetch.Address);
 	pipe.Execute = pipe.Decode;
@@ -158,9 +160,7 @@ uint32_t GbaCpu::ReadCode(GbaAccessModeVal mode, uint32_t addr)
 
 	return value;
 #else
-	uint32_t value = _memoryManager->DebugCpuRead(mode, addr);
-	LogMemoryOperation(addr, value, mode, MemoryOperationType::ExecOpCode);
-	return value;
+	return PrivateRead(mode, addr, true);
 #endif
 }
 
@@ -175,9 +175,7 @@ uint32_t GbaCpu::Read(GbaAccessModeVal mode, uint32_t addr)
 	_hasPendingIrq = _memoryManager->HasPendingIrq();
 	return value;
 #else
-	uint32_t value = _memoryManager->DebugCpuRead(mode, addr);
-	LogMemoryOperation(addr, value, mode, MemoryOperationType::Read);
-	return value;
+	return PrivateRead(mode, addr, false);
 #endif
 }
 
@@ -191,7 +189,7 @@ void GbaCpu::Write(GbaAccessModeVal mode, uint32_t addr, uint32_t value)
 	_memoryManager->Write(mode, addr, value);
 	_hasPendingIrq = _memoryManager->HasPendingIrq();
 #else
-	LogMemoryOperation(addr, value, mode, MemoryOperationType::Write);
+	PrivateWrite(mode, addr, value);
 #endif
 }
 

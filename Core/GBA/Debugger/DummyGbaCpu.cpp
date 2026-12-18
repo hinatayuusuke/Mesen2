@@ -41,3 +41,28 @@ GbaAccessModeVal DummyGbaCpu::GetOperationMode(uint32_t index)
 {
 	return _memAccessMode[index];
 }
+
+uint32_t DummyGbaCpu::PrivateRead(GbaAccessModeVal mode, uint32_t addr, bool code)
+{
+	uint32_t value = _memoryManager->DebugCpuRead(mode, addr);
+	LogMemoryOperation(addr, value, mode, code ? MemoryOperationType::ExecOpCode : MemoryOperationType::Read);
+	return value;
+}
+
+void DummyGbaCpu::PrivateWrite(GbaAccessModeVal mode, uint32_t addr, uint32_t value)
+{
+	LogMemoryOperation(addr, value, mode, MemoryOperationType::Write);
+}
+
+void DummyGbaCpu::StartRoutine(const GbaCpuState& state)
+{
+	_state = state;
+	_ldmGlitch = 0;
+}
+
+void DummyGbaCpu::StepRoutine()
+{
+	if(_state.CPSR.Thumb || CheckConditions(_state.Pipeline.Execute.OpCode >> 28)) Exec<false, false>();
+	if(_state.Pipeline.ReloadRequested) ReloadPipeline();
+	ProcessPipeline();
+}

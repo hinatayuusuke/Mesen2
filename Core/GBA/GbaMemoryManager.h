@@ -24,6 +24,7 @@ struct GbaPendingIrq
 {
 	GbaIrqSource Source;
 	uint8_t Delay;
+	uint8_t Reserved[3] = {}; // Preserve the 8-byte savestate record without serializing padding.
 };
 
 class GbaMemoryManager final : public ISerializable

@@ -1,0 +1,338 @@
+#ifdef LIBRETRO
+#include "pch.h"
+#include "GBA/GbaTurboAudio.h"
+#include "GBA/GbaConsole.h"
+#include "GBA/GbaDmaController.h"
+#include "GBA/GbaTimer.h"
+#include "NES/NesTurboAudioStorage.h"
+#include "Shared/MessageManager.h"
+#include "Utilities/sha1.h"
+
+namespace
+{
+	constexpr uint32_t Magic = 0x68736D53; // MP2K SoundInfo and MusicPlayerInfo lock
+	constexpr uint32_t InfoPtr = 0x03007FF0;
+	constexpr uint32_t Rom = 0x08000000;
+	constexpr uint32_t FrameCycles = 1232 * 228;
+	constexpr unsigned Pcm = 0x350, BankSize = 0x630;
+	unsigned Width(GbaAccessModeVal mode)
+	{
+		return mode & GbaAccessMode::Word ? 4 : mode & GbaAccessMode::HalfWord ? 2 : 1;
+	}
+}
+
+GbaTurboAudio::GbaTurboAudio(GbaConsole& live) : _live(live)
+{
+	_hash = SHA1::GetHash(live._prgRom, live._prgRomSize);
+	NesTurboAudioStorage storage(_hash);
+	_generation = storage.Generation();
+	if(storage.IsValid() && !storage.Profile().empty()) {
+		std::istringstream in(storage.Profile());
+		string tag, hash, driver;
+		if(in >> tag >> hash >> driver >> _base >> _alternate && storage.Profile() == Profile() &&
+			Signature(_base, false) && (!_alternate || Signature(_alternate, true))) {
+			_verified = _scanned = true;
+		} else {
+			_base = _alternate = 0;
+		}
+	}
+}
+
+GbaTurboAudio::~GbaTurboAudio()
+{
+	Stop();
+}
+
+string GbaTurboAudio::Profile() const
+{
+	return "MesenGbaTurboAudio1\n" + _hash + "\nMP2K " + std::to_string(_base) + " " + std::to_string(_alternate) + "\n";
+}
+
+bool GbaTurboAudio::Signature(uint32_t pc, bool alternate) const
+{
+	uint32_t offset = pc - Rom;
+	if((pc & 3) || offset >= _live._prgRomSize || _live._prgRomSize - offset < 132) return false;
+	const uint8_t* rom = _live._prgRom + offset;
+	if(alternate) {
+		// Alternate mixer with reversed literal pool (Camelot).
+		return !memcmp(rom, "\x1B\x48\x00\x68\x19\x4A\x03\x68\x9A\x42\x01\xD0", 12) &&
+			!memcmp(rom+108, "Smsh\xF0\x7F\x00\x03", 8);
+	}
+	// SoundMain: load SoundInfo, compare the lock, enter the RAM mixer.
+	return !memcmp(rom, "\x1A\x48\x00\x68\x1A\x4A\x03\x68\x9A\x42\x00\xD0", 12) &&
+		!memcmp(rom+108, "\xF0\x7F\x00\x03Smsh", 8) &&
+		!memcmp(rom+124, "\x50\x03\x00\x00\x30\x06\x00\x00", 8);
+}
+
+void GbaTurboAudio::Scan()
+{
+	_scanned = true;
+	for(uint32_t i = 0; i + 132 <= _live._prgRomSize; i += 4) {
+		if(_live._prgRom[i] == 0x1A && Signature(Rom+i, false)) _base = Rom+i;
+		if(_live._prgRom[i] == 0x1B && Signature(Rom+i, true)) _alternate = Rom+i;
+	}
+}
+
+uint8_t* GbaTurboAudio::Ram(uint32_t addr, bool live)
+{
+	if(addr - 0x02000000 < sizeof(_ewram)) return (live ? _live._extWorkRam : _ewram) + (addr & 0x3FFFF);
+	if(addr - 0x03000000 < sizeof(_iwram)) return (live ? _live._intWorkRam : _iwram) + (addr & 0x7FFF);
+	return nullptr;
+}
+
+uint32_t GbaTurboAudio::Word(uint32_t addr, bool live)
+{
+	uint32_t value = 0;
+	if(auto p = Ram(addr & ~3u, live)) memcpy(&value, p, 4);
+	return value;
+}
+
+uint32_t GbaTurboAudio::PrivateRead(GbaAccessModeVal mode, uint32_t addr, bool code)
+{
+	unsigned size = Width(mode), shift = (addr & (size - 1)) * 8;
+	addr &= ~(size - 1);
+	uint32_t v = 0;
+	if(auto p = Ram(addr)) {
+		memcpy(&v, p, size);
+	} else if(addr - Rom < _live._prgRomSize && size <= _live._prgRomSize - (addr - Rom)) {
+		memcpy(&v, _live._prgRom + (addr - Rom), size);
+	} else if(!code && addr - 0x04000060 < 0x40) {
+		for(unsigned i = 0; i < size; i++) v |= uint32_t(_apu.ReadRegister((addr & 255) + i)) << (8 * i);
+	} else if(!code && addr == 0x040000DC) {
+		v = 0; // immediate DMA completed
+	} else if(!code && addr == 0x04000006) {
+		v = 160; // Constant VCOUNT; bound execution by instructions instead.
+	} else {
+		_invalid = true;
+	}
+	bool sign = mode & GbaAccessMode::Signed;
+	if(sign && size == 1) v = (int8_t)v;
+	if(sign && size == 2) v = (int16_t)v;
+	if(shift && !(mode & GbaAccessMode::NoRotate)) return sign ? uint32_t(int32_t(v) >> shift) : (v >> shift) | (v << (32-shift));
+	return v;
+}
+
+void GbaTurboAudio::PrivateWrite(GbaAccessModeVal mode, uint32_t addr, uint32_t value)
+{
+	unsigned size = Width(mode);
+	addr &= ~(size - 1);
+	if(auto p = Ram(addr)) {
+		if(!_playing && addr - (_info + Pcm) < BankSize * 2 && memcmp(p, &value, size)) {
+			_changed[(addr - _info - Pcm) / BankSize] = true;
+		}
+		memcpy(p, &value, size);
+	} else if(addr - 0x04000060 < 0x40) {
+		for(unsigned i = 0; i < size; i++) _apu.WriteRegister(mode, (addr & 255) + i, uint8_t(value >> (i * 8)));
+	} else if(size == 4 && (addr == 0x040000D4 || addr == 0x040000D8)) {
+		_dma[(addr - 0x040000D4) / 4] = value;
+	} else if(addr == 0x040000DC && (value >> 16) == 0x8400 && (value & 0xFFFF) <= 1024) {
+		// Immediate DMA3 sample fetch into the alternate mixer's scratch RAM.
+		for(unsigned i = 0; i < (value & 0xFFFF) && !_invalid; i++) {
+			auto sample = PrivateRead(GbaAccessMode::Word, _dma[0]+i*4, false);
+			if(!Ram(_dma[1]+i*4)) { _invalid = true; break; }
+			PrivateWrite(GbaAccessMode::Word, _dma[1]+i*4, sample);
+		}
+	} else {
+		_invalid = true;
+	}
+}
+
+bool GbaTurboAudio::Run(const GbaCpuState& cpu)
+{
+	StartRoutine(cpu);
+	const auto& state = PeekState();
+	uint32_t end = cpu.R[14] & ~1u;
+	while(_budget && !_invalid) {
+		_budget--;
+		StepRoutine();
+		if(state.Pipeline.Execute.Address == end) return !_invalid;
+	}
+	_invalid = true;
+	return false;
+}
+
+bool GbaTurboAudio::Ready()
+{
+	auto info = Word(InfoPtr, true);
+	if(!Ram(info,true) || !Ram(info + Pcm + BankSize * 2 - 1,true) || (info & 3) || Word(info,true) != Magic) return false;
+	auto frames = *Ram(info+11,true);
+	auto samples = Word(info+16,true);
+	auto& timer = _live._timer->GetState().Timer[0];
+	auto& dma = _live._dmaController->GetState();
+	if(_live._apu->_state.TimerA || _live._apu->_state.TimerB || !timer.Enabled || timer.PrescaleMask || frames < 2 || samples < 64 || samples > BankSize / frames ||
+		samples * (65536 - timer.ReloadValue) != FrameCycles) return false;
+	for(unsigned i = 0; i < 2; i++) {
+		auto& ch = dma.Ch[1+i];
+		if(!ch.Enabled || ch.Trigger != GbaDmaTrigger::Special || ch.Source != info + Pcm + i * BankSize ||
+			ch.Destination != 0x040000A0 + i * 4) return false;
+	}
+	return true;
+}
+
+void GbaTurboAudio::Copy()
+{
+	memcpy(_ewram, _live._extWorkRam, sizeof(_ewram));
+	memcpy(_iwram, _live._intWorkRam, sizeof(_iwram));
+	_info = Word(InfoPtr);
+	_apu.CopyPlaybackState(*_live._apu);
+	_invalid = false;
+	_length = Word(_info+16) * *Ram(_info+11);
+	for(unsigned i = 0; i < 2; i++) {
+		auto& ch = _live._dmaController->GetState().Ch[1+i];
+		_source[i] = (ch.SrcLatch - ch.Source) % _length;
+	}
+	auto& timer = _live._timer->GetState().Timer[0];
+	_period = 65536 - timer.ReloadValue;
+	_nextSample = _apu._privateClock + 65536 - timer.Timer;
+}
+
+void GbaTurboAudio::Advance(uint64_t until)
+{
+	while(_nextSample <= until) {
+		_apu._privateClock = _nextSample;
+		_apu.Run();
+		for(unsigned i = 0; i < 2; i++) {
+			auto& fifo = _apu._fifo[i];
+			if(fifo.Size() <= 3) {
+				auto data = Ram(_info + Pcm + BankSize * i);
+				for(unsigned j = 0; j < 16; j++) {
+					fifo.Push(data[_source[i]], j & 3, (j & 3) == 3);
+					if(++_source[i] == _length) _source[i] = 0;
+				}
+			}
+			auto& sample = i ? _apu._state.DmaSampleB : _apu._state.DmaSampleA;
+			sample = int8_t(fifo.Pop());
+		}
+		_nextSample += _period;
+	}
+	_apu._privateClock = until;
+	_apu.Run();
+}
+
+void GbaTurboAudio::Begin(unsigned speed, bool analyze, bool playback)
+{
+	if(analyze && !_scanned) Scan();
+	_analyze = analyze;
+	_budget = 150000;
+	if(!analyze) _return = 0;
+	if(_wait) { _wait--; return; }
+	if(!playback || !_verified || !_base || _live._emu->IsDebugging()) {
+		Stop();
+		return;
+	}
+	// Keep the independent timeline after toggling back to 1x.
+	if(!_playing && (speed == 100 || !Ready())) return;
+	if(!_playing) {
+		Copy();
+		_apu._muted = false;
+		_first = true;
+		_playing = true;
+		_live._apu->_muted = true;
+	}
+	_start = _live.GetMasterClock();
+	_target = _apu._privateClock + FrameCycles;
+	_tick = false;
+	_calls = 0;
+}
+
+void GbaTurboAudio::Stop()
+{
+	_live._apu->_muted = false;
+	_playing = false;
+	_return = 0;
+	_missed = 0;
+}
+
+void GbaTurboAudio::Enter(const GbaCpuState& cpu)
+{
+	uint32_t pc = cpu.Pipeline.Execute.Address;
+	if(pc != _base && pc != _alternate) {
+		// Public player commands (start, stop, volume, pitch and fade) take
+		// MusicPlayerInfo in r0. Do not mirror sequencing inside SoundMain.
+		if(!Ram(cpu.R[0]) || (cpu.R[0] & 3) || Word(cpu.R[0]+52,true) != Magic ||
+			Word(_info,true) != Magic || Word(cpu.R[0]+52) != Magic || _invalid) return;
+		if(++_calls > 64) { _invalid = true; return; }
+		// A RAM song header can change between cries or synthesized effects.
+		// Copy its fixed fields and track pointers, never the player cursor.
+		uint32_t song = cpu.R[1];
+		if(auto header = Ram(song, true)) {
+			unsigned size = 8 + std::min<unsigned>(header[0], 16) * 4;
+			if(Ram(song + size - 1) && (Word(song+4, true) - Rom < _live._prgRomSize)) {
+				memcpy(Ram(song), header, size);
+			}
+		}
+		Run(cpu);
+		return;
+	}
+	if(!_playing) {
+		if(!_return && !_wait && Ready()) {
+			Copy();
+			_apu._muted = true;
+			_changed[0] = _changed[1] = false;
+			if(Run(cpu)) {
+				_return = cpu.R[14] & ~1u;
+			} else {
+				_matches = 0;
+				_wait = 30;
+			}
+		}
+		return;
+	}
+	// Only the first SoundMain per frontend frame advances the score.
+	// Subsequent emulated frames still deliver external player commands.
+	if(!_target || _tick || _invalid || Word(_info,true) != Magic) return;
+	_tick = true;
+	Advance(std::min(_target, _target - FrameCycles + _live.GetMasterClock() - _start));
+	auto& count = *Ram(_info+4);
+	// SoundVSync rotates the PCM ring once per display period.
+	if(_first) {
+		count = *Ram(_info+4,true);
+		_first = false;
+	} else {
+		count = count > 1 ? count - 1 : *Ram(_info+11);
+	}
+	Run(cpu);
+}
+
+void GbaTurboAudio::EndFrame()
+{
+	if(!_playing || !_target) return;
+	Advance(_target);
+	_apu.PlayQueuedAudio();
+	_target = 0;
+	if(_tick) _missed = 0;
+	else _missed++;
+	if(_invalid || _missed > 3 || Word(InfoPtr, true) != _info ||
+		_period != 65536u - _live._timer->GetState().Timer[0].ReloadValue ||
+		Word(_info+16, true) != Word(_info+16) || *Ram(_info+11, true) != *Ram(_info+11)) {
+		if(_invalid) _wait = 60;
+		Stop();
+	}
+}
+
+void GbaTurboAudio::Verify()
+{
+	_return = 0;
+	// Compare both complete PCM rings, and require a newly mixed block.
+	// A no-op call with residual samples in RAM is not evidence.
+	bool audible = false;
+	for(unsigned i = 0; i < 2; i++) {
+		auto addr = _info + Pcm + BankSize * i;
+		auto bytes = Ram(addr);
+		if(memcmp(bytes, Ram(addr,true), _length)) {
+			_matches = 0;
+			return;
+		}
+		audible |= _changed[i];
+	}
+	if(!audible || ++_matches < 12) return;
+	_verified = true;
+	NesTurboAudioSaveOptions options;
+	options.ExpectedHash = &_generation;
+	if(NesTurboAudioStorage(_hash).Save(Profile(), {}, options).empty()) {
+		MessageManager::Log("[GBA Turbo] Could not save audio profile");
+	} else {
+		MessageManager::DisplayMessage("GBA Turbo", "Normal-speed MP2K audio profile ready");
+	}
+}
+#endif
