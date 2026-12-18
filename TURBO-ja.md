@@ -5,30 +5,49 @@
 ## 導入
 
 1. 64ビット版RetroArchを終了します。ZIP内の `cores/mesen2_turbo_libretro.so`（Windows版は `mesen2_turbo_libretro.dll`）をコアのディレクトリへ、`info/mesen2_turbo_libretro.info` をコア情報のディレクトリへコピーします。実際の場所は「設定 → ディレクトリ」で確認できます。
-2. FDSの場合は手元の `disksys.rom` をシステム／BIOSディレクトリに配置します。ROMとBIOSは同梱していません。
+2. FDSの場合は手元の `disksys.rom`、GBAの場合は `gba_bios.bin`（16,384バイト）をシステム／BIOSディレクトリに配置します。ROMとBIOSは同梱していません。
 3. 「コアをロード」で **Mesen2 Turbo** を選んでゲームを開きます。初期状態は等速です。ポート1の **R3** を1回押すと2倍速、もう1回押すと等速になります。長押しで繰り返し切り替わることはありません。
 
 ## クイックメニュー → コアオプション
 
 | 分類 | 項目 | 設定 |
 |---|---|---|
-| System | NES/SNES Turbo | 全体のスイッチ。初期値はOnです。Offにすると等速に戻り、自動解析と音声補正を停止してボタンを通常のゲーム入力に戻します。 |
-| System | NES/SNES Turbo Speed | 1、1.5、2、2.5、3、4倍。初期値は2倍です。 |
+| System | NES/SNES/GBA Turbo | 全体のスイッチ。初期値はOnです。Offにすると等速に戻り、自動解析と音声補正を停止してボタンを通常のゲーム入力に戻します。 |
+| System | NES/SNES/GBA Turbo Speed | 1、1.5、2、2.5、3、4倍。初期値は2倍です。 |
 | Audio | Audio Auto Analysis | 自動解析・追加解析と保存を行います。初期値はOnです。Offでは既存の解析ファイルを更新しません。 |
 | Audio | Normal Speed Audio | 倍速時に内蔵設定や保存済みの解析結果を使って音声を等速に保ちます。初期値はOnです。Offでは音声もゲームと一緒に速くなります。 |
 | Video | Aspect Ratio | NES・FDS・SNES用。Auto（初期値）は従来の比率を維持します。Pixel Perfectは元のドットを正方形で表示します。 |
-| Input | NES/SNES Turbo Toggle | ポート1のRetroPadの16ボタンから1つ選びます。初期値はR3です。 |
-| Input | NES/SNES Turbo Toggle Exclusive | 初期値はOffで、トグルと元の操作を兼用します。Onにすると従来どおりトグル専用になります。 |
+| Input | NES/SNES/GBA Turbo Toggle | ポート1のRetroPadの16ボタンから1つ選びます。初期値はR3です。 |
+| Input | NES/SNES/GBA Turbo Toggle Exclusive | 初期値はOffで、トグルと元の操作を兼用します。Onにすると従来どおりトグル専用になります。 |
 
-音声設定はゲーム中に個別に切り替えられます。解析結果を固定して使うには **Audio Auto Analysis** だけをOffにします。解析と保存だけ行い、ゲームと同じ倍率で音を聴くには **Normal Speed Audio** だけをOffにします。両方をOffにしても、NES/SNES TurboがOnなら倍速操作を使えます。
+音声設定はゲーム中に個別に切り替えられます。解析結果を固定して使うには **Audio Auto Analysis** だけをOffにします。解析と保存だけ行い、ゲームと同じ倍率で音を聴くには **Normal Speed Audio** だけをOffにします。両方をOffにしても、NES/SNES/GBA TurboがOnなら倍速操作を使えます。
 
 画面比率を反映するには、RetroArchの「設定 → 映像 → スケーリング → アスペクト比」を **Core Provided（コア提供）** にしてください。ゲーム中に切り替えられます。Pixel Perfectでは、NES・FDSでは切り取りなしで256×240（16:15）、上下を8ドットずつ切り取ると256×224（8:7）になります。SNESでは切り取りなしの通常解像度が256×239で、高解像度時も同じ比率です。
 
 ドットを均一な大きさでくっきり表示するには、RetroArch側で整数倍スケーリングをオン、バイリニアフィルタリングとシェーダーをオフにし、コア側のNTSC FilterをDisabledにします。
 
-物理ボタンの変更は「クイックメニュー → コントロール → ポート1のコントロール」で行います。兼用時は元の操作名が残り、例えばAを選ぶと押すたびにA入力と倍速切り替えが同時に行われます。FDSのディスク操作などと重なる場合は、R3を使うか **NES/SNES Turbo Toggle Exclusive** をOnにしてください。専用時の操作名は機種に応じて **NES Turbo Toggle** または **SNES Turbo Toggle** です。
+物理ボタンの変更は「クイックメニュー → コントロール → ポート1のコントロール」で行います。兼用時は元の操作名が残り、例えばAを選ぶと押すたびにA入力と倍速切り替えが同時に行われます。FDSのディスク操作などと重なる場合は、R3を使うか **NES/SNES/GBA Turbo Toggle Exclusive** をOnにしてください。専用時の操作名は機種に応じて **NES Turbo Toggle**、**SNES Turbo Toggle**、**GBA Turbo Toggle** のいずれか です。
 
 RetroArch標準の早送りを同時に使うと、コアへの呼び出し自体が速くなります。音声等速の確認時は標準の早送り、先読み、巻き戻しをオフにしてください。
+
+## ゲームボーイアドバンスの等速音声
+
+初回は **Audio Auto Analysis** と **Normal Speed Audio** をOnにし、音楽が流れるまで進めてください。MP2K系ドライバの命令列と実行中のタイマー、DMA転送先を調べ、独立したARM実行環境で生成した左右のPCMバッファをゲーム側と照合します。一致を確認すると、セーブ先の `TurboAudio/<ROMのSHA1>.zip` にドライバの位置を保存します。ZIPにROM、BIOS、ゲームのRAMや音声データは含みません。
+
+倍速中もゲーム内部の音源や割り込みはゲームと同じ速さで進みます。出力側は1倍速で演奏し、曲変更や効果音、音量とフェードの指示をゲームから受け取ります。等速に戻しても演奏を継続します。ステートロード時は読み込んだゲーム側の再生位置から再開します。等速再生中に保存した音声側だけの演奏位置は保存されません。
+
+解析が済んでいない場合や未対応の音源では、ゲームと同じ速さで音声を出します。曲の切り替えはゲームの進行に合わせるため、短い間隔で次の曲や効果音が指定されると、演奏中の音が途中で切り替わることがあります。
+
+### GBAの回帰テスト（Linux）
+
+日本版のポケットモンスター エメラルド、ファイアレッド（Rev 1）、ファイアーエムブレム 聖魔の光石・封印の剣、黄金の太陽 開かれし封印、ファイナルファンタジーV アドバンス、MOTHER3を対象にしています。ゲームコードはテスト場面の選択にだけ使います。コアをビルドした後、各ROMについて次を実行します。
+
+```sh
+g++ -std=c++17 -O2 -ILibretro Libretro/tests/gba_turbo_audio.cpp -L. -l:mesen2_turbo_libretro.so -Wl,-rpath,'$ORIGIN' -o gba_turbo_audio
+./gba_turbo_audio /path/to/game.gba /path/to/gba_bios.bin "$(mktemp -d)/gba"
+```
+
+初回の解析とキャッシュ再利用、5倍率の出力サンプル数と等速BGMとのスペクトル類似度、2倍速で同じフレームまで進めたゲーム状態の一致、ボタン操作とステート復元後の音声を確認します。
 
 ## スーパーファミコンの等速音声
 
