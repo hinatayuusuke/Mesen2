@@ -11,7 +11,8 @@ enum class Protocol
 	ByteEcho, EchoE0, PacketCounter, RotatingClear, AlternatingClear, Countdown,
 	MusicLatch, FrameEcho, ReplyStrobe, ResidentEcho, TwinStrobe, InverseWord,
 	StreamReply,
-	StoryEcho, BlockPhase, FourLatch, Count
+	StoryEcho, BlockPhase, FourLatch,
+	RingPort, PageLoader, Count
 };
 enum class Phase { Ready, WaitIdle, Acknowledge, Release };
 

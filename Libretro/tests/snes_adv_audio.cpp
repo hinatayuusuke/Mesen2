@@ -57,6 +57,8 @@ int main(int argc, char** argv)
 	const Scene scenes[] = {
 		{"majo", 1090, true}, {"blue", 950, true},
 		{"kou", 1400, false}, {"zen", 1400, false},
+		{"oto", 1180, true}, {"pino", 1470, true},
+		{"yada", 1140, false}, {"yako", 1120, true},
 	};
 	auto scene = std::find_if(std::begin(scenes), std::end(scenes),
 		[&](const Scene& test) { return game == test.Key; });
@@ -66,7 +68,7 @@ int main(int argc, char** argv)
 		return i < 85 ? 0 : k < 3 ? Start : k >= 25 && k < 28 ? A : 0;
 	};
 	start(rom, root, "200");
-	for(int i = 0; i < scene->Frames; ++i) step(scene->Advance ? buttons(i) : 0);
+	for(int i = 0; i < scene->Frames; ++i) step(scene->Advance && (game != "pino" || i < 1080) ? buttons(i) : 0);
 	auto menu = save();
 	retro_unload_game();
 	if(!fs::is_directory(root / "TurboAudio")) throw std::runtime_error("No analysis profile generated");

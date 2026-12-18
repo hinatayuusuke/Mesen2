@@ -341,6 +341,50 @@ static void detect()
 	latch4.write(2, 0);
 	latch4.expect(Protocol::FourLatch);
 
+	// The high reply bit flips during an Otogirisou upload. Counting
+	// identical data strobes must not be sufficient to identify a ring.
+	for(bool cycle : {false, true}) {
+		Trace ring;
+		for(int i = 0; i < 18; ++i) {
+			uint8_t port = cycle ? i % 3 + 1 : 1;
+			ring.S.OutputReg[0] = port % 3 + 1;
+			ring.S.OutputReg[1] = i < 9 ? 0xC0 : 0x40;
+			ring.write(port, i);
+			ring.write(0, port);
+		}
+		ring.S.Cycle += 35000;
+		auto found = ring.Scanner.Candidate(ring.S, 680000, 8000000);
+		if(cycle) require(found && found->Kind == Protocol::RingPort, "rotating sound ports");
+		else require(!found, "constant port accepted as ring");
+	}
+
+	for(uint8_t skip : {3, 4}) {
+		Trace pages;
+		memcpy(pages.S.OutputReg, "\xAA\xBB", 2);
+		pages.write(0, 0xFF);
+		pages.write(1, 1);
+		pages.write(2, 0);
+		pages.write(3, skip == 3 ? 0x18 : 0x1C);
+		pages.write(0, 0xCC);
+		for(int i = 0; i <= 16; ++i) {
+			pages.write(1, 1);
+			pages.write(0, i);
+			pages.S.OutputReg[0] = i;
+		}
+		pages.write(1, 0);
+		pages.write(0, 16 + skip);
+		require(!pages.finish(), "missing page release");
+		pages.S.OutputReg[0] = 16 + skip;
+		pages.write(0, 0);
+		pages.expect(Protocol::PageLoader);
+	}
+
+	SpcState pino = {};
+	pino.OutputReg[1] = 4;
+	require(!StreamReply::Detect({pino, 0, 0xE0, 12, false}), "unrelated counter four");
+	pino.NewCpuRegs[3] = 0x14;
+	require(StreamReply::Detect({pino, 0, 0xE0, 12, false}), "Wonder Project J header");
+
 	Trace chun;
 	memcpy(chun.S.OutputReg, "SOFT", 4);
 	memcpy(chun.S.NewCpuRegs, "Chun", 4);

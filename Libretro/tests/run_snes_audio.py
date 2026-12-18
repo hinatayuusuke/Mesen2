@@ -51,6 +51,10 @@ CASES = {
     "blue": ("5771B2366802F7FF2F5A2402D11BEB1DA5627DD5", "snes_adv_audio", "BlockPhase", ""),
     "kou": ("B8DEDAE2BFC02F7A5CE79FE67ACDCB2484106743", "snes_adv_audio", "FourLatch", ""),
     "zen": ("CC33B67DA829CE809D3657A353802FF4E6B5BBC2", "snes_adv_audio", "FourLatch", ""),
+    "oto": ("2C27B89A244ABE941B6A9FCEB1A674DBEFD1F734", "snes_adv_audio", "RingPort", ""),
+    "pino": ("7830EB36452BB193E1C00188DB8DACB17CB742FA", "snes_adv_audio", "StreamReply", ""),
+    "yada": ("F13365792C97C423C8689A143B62F85D5F6AD3D1", "snes_adv_audio", "PageLoader", ""),
+    "yako": ("000E0846E4B5514138D435EBBE50B23294FDD921", "snes_adv_audio", "PageLoader", ""),
 }
 
 

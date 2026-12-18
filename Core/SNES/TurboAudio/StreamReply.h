@@ -3,7 +3,7 @@
 
 namespace SnesAudio
 {
-// Lennus II and Mystic Ark upload through E0/E4-E8 and FF words.
+// Lennus II, Mystic Ark and Wonder Project J upload through E0/E4-E8 and FF words.
 // Every strobe clears the input latches and advances the port-1 reply.
 class StreamReply final : public Transfer
 {
@@ -16,7 +16,8 @@ public:
 		const auto& s = x.State;
 		return !s.RomEnabled && !x.Port && x.Value == 0xE0 && x.Mask == 12 &&
 			!s.NewCpuRegs[0] && !s.NewCpuRegs[1] && !s.OutputReg[0] &&
-			!s.OutputReg[2] && !s.OutputReg[3] && (s.OutputReg[1] == 1 || s.OutputReg[1] == 2);
+			!s.OutputReg[2] && !s.OutputReg[3] && (s.OutputReg[1] == 1 || s.OutputReg[1] == 2 ||
+				(s.OutputReg[1] == 4 && !s.NewCpuRegs[2] && s.NewCpuRegs[3] == 0x14));
 	}
 
 	void EndFrame(const SpcState& s) override

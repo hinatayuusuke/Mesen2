@@ -1,5 +1,7 @@
 #pragma once
 #include "Echo.h"
+#include "RingPort.h"
+#include "PageLoader.h"
 #include "StoryEcho.h"
 #include "BlockPhase.h"
 #include "FourLatch.h"
@@ -54,6 +56,8 @@ inline constexpr Entry Drivers[] = {
 	Register<StoryEcho>(Protocol::StoryEcho, StoryEcho::Detect),
 	Register<BlockPhase>(Protocol::BlockPhase, BlockPhase::Detect),
 	Register<FourLatch>(Protocol::FourLatch, FourLatch::Detect),
+	Register<RingPort>(Protocol::RingPort, RingPort::Detect),
+	Register<PageLoader>(Protocol::PageLoader, PageLoader::Detect),
 	Register<ByteEcho>(Protocol::ByteEcho),
 	Register<EchoE0>(Protocol::EchoE0, EchoE0::Detect),
 	Register<PacketCounter>(Protocol::PacketCounter, PacketCounter::Detect),
