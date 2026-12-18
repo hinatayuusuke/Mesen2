@@ -1,5 +1,5 @@
-#ifdef LIBRETRO
 #include "pch.h"
+#ifdef LIBRETRO
 #include "GBA/GbaTurboAudio.h"
 #include "GBA/GbaConsole.h"
 #include "GBA/GbaDmaController.h"
