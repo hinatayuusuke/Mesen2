@@ -1,5 +1,8 @@
 #pragma once
 #include "Echo.h"
+#include "StoryEcho.h"
+#include "BlockPhase.h"
+#include "FourLatch.h"
 #include "StreamReply.h"
 #include "ResidentEcho.h"
 #include "TwinStrobe.h"
@@ -48,6 +51,9 @@ inline constexpr Entry Drivers[] = {
 	Register<TwinStrobe>(Protocol::TwinStrobe, TwinStrobe::Detect),
 	Register<InverseWord>(Protocol::InverseWord, InverseWord::Detect),
 	Register<StreamReply>(Protocol::StreamReply, StreamReply::Detect),
+	Register<StoryEcho>(Protocol::StoryEcho, StoryEcho::Detect),
+	Register<BlockPhase>(Protocol::BlockPhase, BlockPhase::Detect),
+	Register<FourLatch>(Protocol::FourLatch, FourLatch::Detect),
 	Register<ByteEcho>(Protocol::ByteEcho),
 	Register<EchoE0>(Protocol::EchoE0, EchoE0::Detect),
 	Register<PacketCounter>(Protocol::PacketCounter, PacketCounter::Detect),

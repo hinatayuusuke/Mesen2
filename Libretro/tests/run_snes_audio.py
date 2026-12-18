@@ -47,6 +47,10 @@ CASES = {
     "live": ("F626B0B767D11C62C5CB3F8D1D0171FE5DEB4245", "snes_rpg_audio", "Echo7", ""),
     "metal": ("FDD81B8D91E4A46935189F31E5BC7DDCE868F7BA", "snes_rpg_audio", "DualEcho", ""),
     "ark": ("BA80E259616529F907425BCC553A1A0959F0D7F4", "snes_rpg_audio", "StreamReply", ""),
+    "majo": ("673DEE705A490120130F71EF6F878DB5205CB1CC", "snes_adv_audio", "StoryEcho", ""),
+    "blue": ("5771B2366802F7FF2F5A2402D11BEB1DA5627DD5", "snes_adv_audio", "BlockPhase", ""),
+    "kou": ("B8DEDAE2BFC02F7A5CE79FE67ACDCB2484106743", "snes_adv_audio", "FourLatch", ""),
+    "zen": ("CC33B67DA829CE809D3657A353802FF4E6B5BBC2", "snes_adv_audio", "FourLatch", ""),
 }
 
 
@@ -105,7 +109,7 @@ def run_case(tmp, images, key, extended):
     cmd = [tmp / ("snes_recovery" if recovery else host)]
     if key in ("ffv", "rs1"):
         cmd.append("--" + key)
-    elif host in ("stage4_audio", "snes_rpg_audio"):
+    elif host in ("stage4_audio", "snes_rpg_audio", "snes_adv_audio"):
         cmd.append(key)
     cmd.extend([images[sha], folder])
     if recovery:

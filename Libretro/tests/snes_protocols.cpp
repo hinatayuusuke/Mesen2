@@ -299,6 +299,48 @@ static void detect()
 	early.Write({ports, 0, 0, 0, false});
 	require(early.Synchronize && early.CanSync(ports), "early dual handoff");
 
+	// B6 carries arbitrary payload bytes, including the E2 IPL command.
+	Trace story;
+	story.S.OutputReg[0] = 0x34;
+	story.S.OutputReg[2] = 0xB6;
+	for(int i = 1; i <= 16; ++i) {
+		story.write(3, 0xE2);
+		story.write(1, i);
+		story.S.OutputReg[1] = i;
+	}
+	require(!story.finish(), "unreleased B6 stream");
+	story.write(1, 0);
+	story.write(2, 0);
+	story.expect(Protocol::StoryEcho);
+
+	Trace phase;
+	phase.write(0, 8);
+	phase.S.OutputReg[1] = 8;
+	for(int i = 0; i < 16; ++i) {
+		phase.write(2, 0);
+		phase.write(3, 1);
+		phase.S.OutputReg[0] = (i & 1) ? 0x81 : 1;
+		phase.write(0, phase.S.OutputReg[0]);
+	}
+	phase.write(0, 0);
+	require(!phase.finish(), "block boundary mistaken for song end");
+	phase.S.OutputReg[0] = 0x82;
+	phase.write(0, 0x80);
+	phase.expect(Protocol::BlockPhase);
+
+	Trace latch4;
+	latch4.S.OutputReg[0] = 0x80;
+	for(int i = 1; i <= 3; ++i) latch4.write(i, 0);
+	latch4.write(0, 1);
+	latch4.S.OutputReg[0] = 1;
+	latch4.write(0, 0);
+	for(int i = 0; i < 300; ++i) latch4.write(1, 0);
+	require(!latch4.finish(), "idle refresh counted as command");
+	latch4.write(2, 11);
+	latch4.S.OutputReg[2] = 11;
+	latch4.write(2, 0);
+	latch4.expect(Protocol::FourLatch);
+
 	Trace chun;
 	memcpy(chun.S.OutputReg, "SOFT", 4);
 	memcpy(chun.S.NewCpuRegs, "Chun", 4);

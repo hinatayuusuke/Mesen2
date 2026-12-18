@@ -10,7 +10,8 @@ enum class Protocol
 	Echo, Echo7, Chun, InvertedEcho, Counter8, DualEcho, ToggleEcho, Ikum, SplitEcho,
 	ByteEcho, EchoE0, PacketCounter, RotatingClear, AlternatingClear, Countdown,
 	MusicLatch, FrameEcho, ReplyStrobe, ResidentEcho, TwinStrobe, InverseWord,
-	StreamReply, Count
+	StreamReply,
+	StoryEcho, BlockPhase, FourLatch, Count
 };
 enum class Phase { Ready, WaitIdle, Acknowledge, Release };
 
