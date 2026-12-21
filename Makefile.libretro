@@ -202,6 +202,7 @@ libretro: CXXFLAGS += -D LIBRETRO
 all: libretro
 
 Core/Shared/Emulator.o Libretro/libretro.o Core/GBA/GbaConsole.o Core/GBA/GbaTurboAudio.o: Core/GBA/GbaConsole.h Core/GBA/GbaTurboAudio.h Core/GBA/APU/GbaApu.h
+Core/GBA/GbaTurboAudio.o: Core/GBA/GbaTurboAudioCustom.inc
 Core/GBA/Debugger/DummyGbaCpu.o: Core/GBA/GbaCpu.h Core/GBA/GbaCpu.cpp
 Core/GBA/GbaMemoryManager.o: Core/GBA/GbaMemoryManager.h
 Core/GBA/APU/GbaApu.o: Core/GBA/APU/GbaApu.h

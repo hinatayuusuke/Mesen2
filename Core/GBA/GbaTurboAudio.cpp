@@ -31,12 +31,15 @@ GbaTurboAudio::GbaTurboAudio(GbaConsole& live) : _live(live)
 		string tag, hash, driver;
 		in >> tag >> hash >> driver >> _base >> _alternate;
 		_fusion = driver == "Fusion";
-		if(in && storage.Profile() == Profile() && (_fusion ? !_alternate && FusionSignature(_base)
+		if(driver == "Direct") _driver = DetectDriver(_base);
+		if(in && storage.Profile() == Profile() && (_driver != Driver::Standard ? _alternate == CommandAddress()
+			: _fusion ? !_alternate && FusionSignature(_base)
 			: Signature(_base, false) && (!_alternate || Signature(_alternate, true)))) {
 			_verified = _scanned = true;
 		} else {
 			_base = _alternate = 0;
 			_fusion = false;
+			_driver = Driver::Standard;
 		}
 	}
 }
@@ -48,7 +51,7 @@ GbaTurboAudio::~GbaTurboAudio()
 
 string GbaTurboAudio::Profile() const
 {
-	return "MesenGbaTurboAudio1\n" + _hash + (_fusion ? "\nFusion " : "\nMP2K ") + std::to_string(_base) + " " + std::to_string(_alternate) + "\n";
+	return "MesenGbaTurboAudio1\n" + _hash + (_driver != Driver::Standard ? "\nDirect " : _fusion ? "\nFusion " : "\nMP2K ") + std::to_string(_base) + " " + std::to_string(_alternate) + "\n";
 }
 
 bool GbaTurboAudio::Signature(uint32_t pc, bool alternate) const
@@ -80,6 +83,14 @@ void GbaTurboAudio::Scan()
 {
 	_scanned = true;
 	for(uint32_t i = 0; i + 132 <= _live._prgRomSize; i += 4) {
+		if(_live._prgRom[i] == 0xF0 || (_live._prgRom[i] == 0x00 && _live._prgRom[i+1] == 0xB5)) {
+			_driver = DetectDriver(Rom+i);
+			if(_driver != Driver::Standard) {
+				_base = Rom+i;
+				_alternate = CommandAddress();
+				return;
+			}
+		}
 		if(_live._prgRom[i] == 0x70 && FusionSignature(Rom+i)) {
 			_fusion = true;
 			_base = Rom+i;
@@ -118,6 +129,10 @@ uint32_t GbaTurboAudio::PrivateRead(GbaAccessModeVal mode, uint32_t addr, bool c
 		memcpy(&v, _live._prgRom + (addr - Rom), size);
 	} else if(!code && addr - 0x04000060 < 0x40) {
 		for(unsigned i = 0; i < size; i++) v |= uint32_t(_apu.ReadRegister((addr & 255) + i)) << (8 * i);
+	} else if(Brownie() && !code && addr == 0x04000200) {
+		v = _irqMask;
+	} else if(Brownie() && !code && (addr == 0x040000C6 || addr == 0x040000D2)) {
+		v = _timers[addr == 0x040000D2].Dma ? 0xF640 : 0;
 	} else if(!code && addr == 0x040000DC) {
 		v = 0; // immediate DMA completed
 	} else if(!code && addr == 0x04000006) {
@@ -145,15 +160,17 @@ void GbaTurboAudio::PrivateWrite(GbaAccessModeVal mode, uint32_t addr, uint32_t 
 			}
 		}
 		memcpy(p, &value, size);
-	} else if(addr - 0x04000060 < 0x40) {
+	} else if(addr - 0x04000060 < (Brownie() ? 0x48u : 0x40u)) {
 		// Keep PSG writes in order within SoundMain. The isolated CPU
 		// has no cycle counter. Approximate ROM instruction latency and
 		// never advance past the current output frame.
-		if(_playing && _target && !_fusion && addr < 0x04000084) {
+		if(_playing && _target && !Brownie() && !_fusion && addr < 0x04000084) {
 			uint64_t elapsed = _live.GetMasterClock() - _start + 4ULL * (_routineBudget - _budget);
 			Advance(std::min(_target, _target - FrameCycles + elapsed));
 		}
 		for(unsigned i = 0; i < size; i++) _apu.WriteRegister(mode, (addr & 255) + i, uint8_t(value >> (i * 8)));
+	} else if(Brownie()) {
+		CustomWrite(addr, value);
 	} else if(size == 4 && (addr == 0x040000D4 || addr == 0x040000D8)) {
 		_dma[(addr - 0x040000D4) / 4] = value;
 	} else if(addr == 0x040000DC && size == 4 && (value & 0xFFFF) <= 1024 &&
@@ -223,7 +240,7 @@ bool GbaTurboAudio::Run(const GbaCpuState& cpu)
 bool GbaTurboAudio::HasPostMix() const
 {
 	// The stack-guarded entry identified by Signature starts with ADR r1.
-	return _alternate && _live._prgRom[_alternate - Rom] == 0x05;
+	return _driver == Driver::Standard && _alternate && _live._prgRom[_alternate - Rom] == 0x05;
 }
 
 bool GbaTurboAudio::Routed(unsigned fifo) const
@@ -250,6 +267,7 @@ bool GbaTurboAudio::FusionSignature(uint32_t pc) const
 
 uint32_t GbaTurboAudio::SoundInfo()
 {
+	if(_driver != Driver::Standard) return _buffer[0];
 	if(!_fusion) return Word(InfoPtr, true);
 	uint32_t info;
 	memcpy(&info, _live._prgRom + (_base - Rom) + 108, 4);
@@ -300,6 +318,7 @@ bool GbaTurboAudio::FusionCommand(uint32_t pc, uint32_t caller) const
 
 bool GbaTurboAudio::Ready()
 {
+	if(_driver != Driver::Standard) return ReadyCustom();
 	if(_fusion) return ReadyFusion();
 	auto info = Word(InfoPtr, true);
 	if(!Ram(info, true) || !Ram(info + Pcm + BankSize * 2 - 1, true) || (info & 3) || Word(info, true) != Magic) return false;
@@ -345,6 +364,7 @@ void GbaTurboAudio::Copy()
 	_info = SoundInfo();
 	_apu.CopyPlaybackState(*_live._apu);
 	_invalid = false;
+	if(Brownie()) { CopyCustom(); return; }
 	for(unsigned i = 0; i < 2; i++) {
 		if(!_buffer[i]) continue;
 		auto& ch = _live._dmaController->GetState().Ch[1+i];
@@ -358,6 +378,7 @@ void GbaTurboAudio::Copy()
 void GbaTurboAudio::Advance(uint64_t until)
 {
 	if(until < _apu._privateClock) return;
+	if(Brownie()) { AdvanceCustom(until); return; }
 	while(_nextSample <= until) {
 		_apu._privateClock = _nextSample;
 		_apu.Run();
@@ -404,6 +425,7 @@ void GbaTurboAudio::Begin(unsigned speed, bool analyze, bool playback)
 	_target = _apu._privateClock + FrameCycles;
 	_tick = false;
 	_calls = 0;
+	_lastFadeReturn = 0;
 }
 
 void GbaTurboAudio::Stop()
@@ -456,9 +478,10 @@ void GbaTurboAudio::Enter(const GbaCpuState& cpu)
 	}
 	// Only the first SoundMain per frontend frame advances the score.
 	// Subsequent emulated frames still deliver external player commands.
-	if(!_target || _tick || _invalid || (!_fusion && Word(_info,true) != Magic)) return;
+	if(!_target || _tick || _invalid || (_driver == Driver::Standard && !_fusion && Word(_info,true) != Magic)) return;
 	_tick = true;
 	Advance(std::min(_target, _target - FrameCycles + _live.GetMasterClock() - _start));
+	if(_driver != Driver::Standard) { TickCustom(cpu); return; }
 	auto& count = *Ram(_counter);
 	// SoundVSync rotates the PCM ring once per display period.
 	if(_first) {
@@ -478,22 +501,39 @@ void GbaTurboAudio::EndFrame()
 	Advance(_target);
 	_apu.PlayQueuedAudio();
 	_target = 0;
-	if(_tick) _missed = 0;
+	bool updated = Brownie() && !_invalid ? FinishBrownieFrame() : _tick;
+	if(updated) _missed = 0;
 	else _missed++;
-	if(Routed(0) != bool(_buffer[0]) || Routed(1) != bool(_buffer[1]) ||
-		_invalid || _missed > 3 || SoundInfo() != _info ||
-		_period != 65536u - _live._timer->GetState().Timer[0].ReloadValue ||
-		(_fusion ? Word(_info+20, true) != Word(_info+20) || Word(_info+12, true) != Word(_info+12)
-			: Word(_info+16, true) != Word(_info+16) || *Ram(_info+11, true) != *Ram(_info+11))) {
+	if(_invalid || _missed > 3 || !PlaybackValid()) {
 		if(_invalid) _wait = 60;
 		Stop();
 	}
 }
 
+bool GbaTurboAudio::PlaybackValid()
+{
+	if(Brownie()) {
+		// Sample timers can stop or retune for individual notes.
+		// The RAM mixer must still be present after a scene change.
+		return _driver != Driver::Mana || Word(0x03003150, true) == 0xE92D01F0;
+	}
+	if(_period != 65536u - _live._timer->GetState().Timer[0].ReloadValue) return false;
+	if(_driver == Driver::Alpha) {
+		auto& dma = _live._dmaController->GetState();
+		return dma.Ch[1].Source == _buffer[0] && dma.Ch[2].Source == _buffer[1] &&
+			Word(InfoPtr,true) == 0x02000480;
+	}
+	if(Routed(0) != bool(_buffer[0]) || Routed(1) != bool(_buffer[1]) || SoundInfo() != _info) return false;
+	if(_fusion) return Word(_info+20, true) == Word(_info+20) && Word(_info+12, true) == Word(_info+12);
+	return Word(_info+16, true) == Word(_info+16) && *Ram(_info+11, true) == *Ram(_info+11);
+}
+
+#include "GBA/GbaTurboAudioCustom.inc"
+
 void GbaTurboAudio::Verify()
 {
 	_return = 0;
-	// Compare all active PCM rings, and require a newly mixed block.
+	// Compare all selected regions and require a change from the driver.
 	// A no-op call with residual samples in RAM is not evidence.
 	bool audible = false;
 	for(unsigned i = 0; i < 2; i++) {
