@@ -44,6 +44,9 @@ public:
 
 	PceCdRomState& GetState() { return _state; }
 	PceScsiBusState& GetScsiState() { return _scsi.GetState(); }
+#ifdef LIBRETRO
+	PceAdpcm& GetAdpcm() { return _adpcm; }
+#endif
 	PceAdpcmState& GetAdpcmState() { return _adpcm.GetState(); }
 	PceAudioFaderState& GetAudioFaderState() { return _audioFader.GetState(); }
 	PceCdAudioPlayerState& GetCdPlayerState() { return _audioPlayer.GetState(); }

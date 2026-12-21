@@ -25,7 +25,17 @@ private:
 	vector<int16_t> _samplesToPlay;
 #ifdef LIBRETRO
 	std::deque<int16_t> _voice;
+	// Output-only tracking. Repeated blocks can wrap before the listener
+	// reaches the end of the previous pass.
+	uint64_t _blockEndClock = 0;
+	uint32_t _blockLength = 0, _resumeSample = 0;
+	uint16_t _blockEnd = 0;
+	uint8_t _blockRate = 0;
+	bool _repeating = false;
+	bool _driverWrite = false, _privateClip = false;
+	uint8_t _clipRate = 0;
 	void ClearVoice();
+	void StartVoice();
 #endif
 	int16_t _currentOutput = 0;
 	uint8_t _magnitude = 0;
@@ -92,6 +102,7 @@ private:
 
 	constexpr static int _stepFactor[8] = { -1, -1, -1, -1, 2, 4, 6, 8 };
 
+	static int16_t Decode(uint8_t data, int16_t& output, uint8_t& magnitude);
 	void Reset();
 	void SetHalfReached(bool value);
 	void SetEndReached(bool value);
@@ -108,6 +119,12 @@ public:
 	PceAdpcm(PceConsole* console, Emulator* emu, PceCdRom* cdrom, PceScsiBus* scsi);
 	~PceAdpcm();
 
+#ifdef LIBRETRO
+	void SetDriverWrite(bool enabled) { _driverWrite = enabled; }
+	void PlayClip(uint16_t address, uint16_t length, uint8_t rate);
+	void ReleaseClip();
+	bool ClipPlaying() const { return _privateClip && !_voice.empty(); }
+#endif
 	bool NeedExec() { return _needExec; }
 	__noinline void Exec();
 

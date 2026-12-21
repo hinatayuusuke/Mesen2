@@ -1,4 +1,4 @@
-// Usage: pce_cd_audio game.cue syscard3.pce fresh-directory [start-frame] [voice|town]
+// Usage: pce_cd_audio game.cue syscard3.pce fresh-directory [start-frame] [voice|town|loop|mixed|field|hero|hero-cd]
 #include "audio_test_host.h"
 #include "audio_similarity.h"
 #include <array>
@@ -38,9 +38,13 @@ static double voiceMatch(const std::vector<int16_t>& normal, const std::vector<i
 int main(int argc, char** argv)
 {
 	if(argc < 4 || argc > 6) return 2;
-	bool voice = argc == 6 && std::string(argv[5]) == "voice";
-	bool town = argc == 6 && std::string(argv[5]) == "town";
-	if(argc == 6 && !voice && !town) return 2;
+	std::string mode = argc == 6 ? argv[5] : "";
+	bool voice = mode == "voice" || mode == "loop";
+	bool town = mode == "town";
+	bool field = mode == "field";
+	bool mixed = mode == "mixed";
+	bool hero = mode == "hero" || mode == "hero-cd";
+	if(!mode.empty() && !voice && !town && !field && !mixed && !hero) return 2;
 	auto root = fs::absolute(argv[3]);
 	auto rom = fs::absolute(argv[1]).string();
 	initHost(root);
@@ -49,12 +53,32 @@ int main(int argc, char** argv)
 	unsigned frame = argc >= 5 ? std::stoul(argv[4]) : 600;
 	for(unsigned i = 0; i < frame; ++i) {
 		unsigned buttons = i >= 100 && i < 106 ? Run : 0;
+		if((field || hero) && i >= 650 && i < 1700 && (i - 650) % 120 < 4) buttons = Run;
+		if(hero && i >= 1720 && i < 7400 && (i - 1720) % 42 < 4) buttons = 1u << RETRO_DEVICE_ID_JOYPAD_B;
 		if(town) {
 			if(i == 125) buttons |= Toggle;
 			if(i > 980 && i % 90 < 4)
 				buttons |= Run | (1u << RETRO_DEVICE_ID_JOYPAD_A) | (1u << RETRO_DEVICE_ID_JOYPAD_B);
 		}
 		step(buttons);
+	}
+	if(hero) {
+		// Other -> System -> BGM. Start in the same room in both modes.
+		for(unsigned i = 0; i < 880; ++i) {
+			unsigned b = 0;
+			auto press = [&](unsigned at, unsigned id, unsigned n = 5) {
+				if(i >= at && i < at + n) b |= 1u << id;
+			};
+			press(50, RETRO_DEVICE_ID_JOYPAD_B, 8);
+			for(unsigned j = 0; j < 5; ++j) press(125 + j * 35, RETRO_DEVICE_ID_JOYPAD_DOWN);
+			press(330, RETRO_DEVICE_ID_JOYPAD_A, 6);
+			press(485, RETRO_DEVICE_ID_JOYPAD_DOWN);
+			press(520, RETRO_DEVICE_ID_JOYPAD_DOWN);
+			press(561, RETRO_DEVICE_ID_JOYPAD_A, 6);
+			for(unsigned j = 0; j < 3; ++j) press(655 + j * 35, RETRO_DEVICE_ID_JOYPAD_DOWN);
+			if(mode == "hero-cd") press(773, RETRO_DEVICE_ID_JOYPAD_RIGHT, 6);
+			step(b);
+		}
 	}
 	auto state = save();
 	if(town) {
@@ -63,10 +87,16 @@ int main(int argc, char** argv)
 	}
 	auto restore = [&]() {
 		if(!retro_unserialize(state.data(), state.size())) throw std::runtime_error("Load failed");
-		for(int i = 0; i < (town ? 100 : 20); ++i) step();
+		if(hero) {
+			for(unsigned i = 0; i < 360; ++i) step(i >= 50 && i < 210 && i % 50 < 5 ? 1u << RETRO_DEVICE_ID_JOYPAD_B : 0);
+		} else {
+			for(int i = 0; i < (town || field ? 100 : 20); ++i) step();
+		}
 	};
 	restore();
-	const unsigned duration = voice ? 90 : 300;
+	// End the mixed comparison before the next scripted line even at 4x.
+	const unsigned duration = mode == "voice" ? 90 : mixed ? 150 : 300;
+	const unsigned windows = mixed ? 35 : 60;
 	const std::array<unsigned,5> rates = {150,200,250,300,400};
 	std::array<std::vector<uint8_t>, rates.size()> expected;
 	capture = true;
@@ -92,9 +122,10 @@ int main(int argc, char** argv)
 		capture = true;
 		for(unsigned j = 0; j < duration; ++j) step(j < 3 ? Toggle : 0);
 		bool equal = save() == expected[i];
-		double left = voice ? voiceMatch(normal, pcm, 0) : similarity(normal, pcm);
-		double right = voice ? voiceMatch(normal, pcm, 1) : similarity(normal, pcm, true);
-		double threshold = voice ? 0.999 : 0.98;
+		double left = voice ? voiceMatch(normal, pcm, 0) : similarity(normal, pcm, false, windows);
+		double right = voice ? voiceMatch(normal, pcm, 1) : similarity(normal, pcm, true, windows);
+		// Mixed tracks include independent oscillator phase and sample onsets.
+		double threshold = voice ? 0.999 : (mixed || hero || field) ? 0.95 : 0.98;
 		std::printf("%u,%zu,%.6f,%.6f,%d,%d\n", rates[i], pcm.size()/2, left, right, equal, active && !fallback);
 		std::fflush(stdout);
 		passed &= equal && active && !fallback && pcm.size()/2 == size_t(duration*44100.0/av.timing.fps) &&

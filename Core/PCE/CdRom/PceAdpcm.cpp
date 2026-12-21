@@ -34,9 +34,51 @@ PceAdpcm::~PceAdpcm()
 #ifdef LIBRETRO
 void PceAdpcm::ClearVoice()
 {
+	_blockEndClock = _blockLength = _resumeSample = 0;
+	_repeating = false;
 	_voice.clear();
 	_samplesToPlay.clear();
 	_resampler = HermiteResampler();
+}
+
+void PceAdpcm::ReleaseClip()
+{
+	if(_privateClip) ClearVoice();
+	_privateClip = false;
+}
+
+// A verified companion routine plays percussion from resident ADPCM RAM.
+// Decode into the output queue only. Never change DMA, length or IRQ state.
+void PceAdpcm::PlayClip(uint16_t address, uint16_t length, uint8_t rate)
+{
+	ClearVoice();
+	_privateClip = true;
+	_clipRate = rate;
+	int16_t output = 2048;
+	uint8_t magnitude = 0;
+	for(unsigned i = 0; i < length; i++) {
+		uint8_t data = _ram[uint16_t(address + i)];
+		_voice.push_back(Decode(data >> 4, output, magnitude));
+		_voice.push_back(Decode(data & 15, output, magnitude));
+	}
+}
+
+void PceAdpcm::StartVoice()
+{
+	if(_privateClip) return;
+	// Some games restart the same ADPCM block from the end IRQ. Keep
+	// its unplayed tail, but let a new line or a RAM upload supersede it.
+	// After a state load only the remaining part of the block is known.
+	bool repeat = !_voice.empty() && _blockEndClock &&
+		_console->GetMasterClock() - _blockEndClock < PceConstants::ClockPerScanline * PceConstants::ScanlineCount &&
+		_state.PlaybackRate == _blockRate && !_state.Nibble &&
+		_state.AdpcmLength && _state.AdpcmLength <= 0x10000 &&
+		(!_blockLength || _blockLength == _state.AdpcmLength) &&
+		uint16_t(_state.ReadAddress + _state.AdpcmLength) == _blockEnd;
+	if(!repeat && (_console->CdSpeed() > 100 || !_voice.empty())) ClearVoice();
+	_repeating = repeat;
+	_blockEndClock = 0;
+	_blockLength = _state.AdpcmLength;
 }
 #endif
 
@@ -106,7 +148,9 @@ void PceAdpcm::ProcessFlags()
 void PceAdpcm::SetControl(uint8_t value)
 {
 #ifdef LIBRETRO
-	if((value & 0x80) || ((_state.Control & 0x20) && !(value & 0x20) && _state.Playing)) {
+	if(!_driverWrite && (value & 0xA0)) ReleaseClip();
+	bool stopped = (_state.Control & 0x20) && !(value & 0x20) && _state.Playing;
+	if(!_privateClip && ((value & 0x80) || (stopped && !_blockEndClock))) {
 		ClearVoice();
 	}
 #endif
@@ -153,6 +197,11 @@ void PceAdpcm::ProcessWriteOperation()
 	_state.WriteClockCounter--;
 	if(_state.WriteClockCounter == 0) {
 		_emu->ProcessMemoryAccess<CpuType::Pce, MemoryType::PceAdpcmRam, MemoryOperationType::Write>(_state.WriteAddress, _state.WriteBuffer);
+#ifdef LIBRETRO
+		_blockEndClock = 0;
+		_repeating = false;
+		_resumeSample = 0;
+#endif
 		_ram[_state.WriteAddress] = _state.WriteBuffer;
 		_state.WriteAddress++;
 
@@ -310,6 +359,19 @@ uint8_t PceAdpcm::Read(uint16_t addr)
 	}
 }
 
+int16_t PceAdpcm::Decode(uint8_t data, int16_t& output, uint8_t& magnitude)
+{
+	uint8_t value = data & 0x07;
+	int8_t sign = data & 0x08 ? -1 : 1;
+
+	int16_t adjustment = _stepSize[(magnitude << 3) | value] * sign;
+	output = (output + adjustment) & 0xFFF;
+
+	magnitude = std::clamp(magnitude + _stepFactor[value], 0, 48);
+
+	return (output - 2048) * 10;
+}
+
 void PceAdpcm::PlaySample()
 {
 	if(_state.Control & 0x80) {
@@ -327,8 +389,7 @@ void PceAdpcm::PlaySample()
 
 	if(_state.PlayRequest) {
 #ifdef LIBRETRO
-		// A new line takes priority over the previous voice.
-		if(_console->CdSpeed() > 100 || !_voice.empty()) ClearVoice();
+		StartVoice();
 #endif
 		_state.PlayRequest = false;
 		_state.Playing = true;
@@ -347,22 +408,32 @@ void PceAdpcm::PlaySample()
 		data = (_ram[_state.ReadAddress] >> 4) & 0x0F;
 	}
 
-	uint8_t value = data & 0x07;
-	int8_t sign = data & 0x08 ? -1 : 1;
-
-	int16_t adjustment = _stepSize[(_magnitude << 3) | value] * sign;
-	_currentOutput = (_currentOutput + adjustment) & 0xFFF;
-
-	_magnitude = std::clamp(_magnitude + _stepFactor[value], 0, 48);
+	int16_t out = Decode(data, _currentOutput, _magnitude);
 
 	SetHalfReached(_state.AdpcmLength <= 0x8000);
 	if(_state.AdpcmLength == 0) {
 		SetEndReached(true);
 	}
 
-	int16_t out = (_currentOutput - 2048) * 10;
 #ifdef LIBRETRO
+	if(_privateClip) return;
 	if(_console->CdSpeed() > 100 || !_voice.empty()) {
+		if(!_state.AdpcmLength && (_state.Control & 0x40)) {
+			_blockEndClock = _console->GetMasterClock();
+			_blockEnd = _state.ReadAddress;
+			_blockRate = _state.PlaybackRate;
+		}
+		if(_repeating) {
+			// Once full, skip duplicate input until the same nibble on
+			// the next pass. Do not drop unplayed samples from the front.
+			uint32_t remaining = _state.AdpcmLength * 2 - _state.Nibble + 1;
+			if(_resumeSample && remaining != _resumeSample) return;
+			if(_voice.size() >= 0x20000) {
+				_resumeSample = remaining;
+				return;
+			}
+			_resumeSample = 0;
+		}
 		// Only buffer decoded mono samples. DMA, RAM and end/half IRQs
 		// continue to follow game time. Bound streaming to one ADPCM RAM.
 		if(_voice.size() >= 0x20000) _voice.pop_front();
@@ -379,7 +450,15 @@ void PceAdpcm::MixAudio(int16_t* out, uint32_t sampleCount, uint32_t sampleRate)
 #ifdef LIBRETRO
 	if(!_console->CdSpeed() && !_voice.empty()) ClearVoice();
 #endif
-	double freq = 32000.0 / (16 - (_state.PlaybackRate & 0x0F));
+	uint8_t rate = _state.PlaybackRate;
+	bool fill = _state.Playing;
+#ifdef LIBRETRO
+	if(_privateClip) {
+		rate = _clipRate;
+		fill = false;
+	}
+#endif
+	double freq = 32000.0 / (16 - (rate & 0x0F));
 	double volume = _cdrom->GetAudioFader().GetVolume(PceAudioFaderTarget::Adpcm);
 	_resampler.SetVolume(_emu->GetSettings()->GetPcEngineConfig().AdpcmVolume / 100.0 * volume);
 	_resampler.SetSampleRates(freq, sampleRate);
@@ -397,7 +476,7 @@ void PceAdpcm::MixAudio(int16_t* out, uint32_t sampleCount, uint32_t sampleRate)
 		}
 	}
 #endif
-	_resampler.Resample<true>(_samplesToPlay.data(), (uint32_t)_samplesToPlay.size() / 2, out, sampleCount, _state.Playing);
+	_resampler.Resample<true>(_samplesToPlay.data(), (uint32_t)_samplesToPlay.size() / 2, out, sampleCount, fill);
 	_samplesToPlay.clear();
 }
 
@@ -427,7 +506,10 @@ void PceAdpcm::Serialize(Serializer& s)
 	SV(_nextSampleCounter);
 	SV(_dmaWriteCounter);
 #ifdef LIBRETRO
-	if(!s.IsSaving()) ClearVoice();
+	if(!s.IsSaving()) {
+		_privateClip = _driverWrite = false;
+		ClearVoice();
+	}
 #endif
 
 	if(!s.IsSaving()) {

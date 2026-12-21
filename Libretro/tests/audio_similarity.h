@@ -7,7 +7,7 @@
 
 // Compare the spectrum in consecutive 1/15-second windows. Direct sample
 // equality would reject harmless changes in oscillator phase and DMA timing.
-static double similarity(const std::vector<int16_t>& normal, const std::vector<int16_t>& fast, bool rightChannel = false)
+static double similarity(const std::vector<int16_t>& normal, const std::vector<int16_t>& fast, bool rightChannel = false, unsigned minWindows = 60)
 {
 	constexpr size_t window = 2940;
 	double sum = 0;
@@ -35,6 +35,6 @@ static double similarity(const std::vector<int16_t>& normal, const std::vector<i
 			++count;
 		}
 	}
-	if(count < 60) throw std::runtime_error("Too little music for comparison");
+	if(!count || count < minWindows) throw std::runtime_error("Too little music for comparison");
 	return sum / count;
 }
