@@ -445,10 +445,34 @@ void GbaTurboAudio::Enter(const GbaCpuState& cpu)
 			if(!_invalid) Run(cpu);
 			return;
 		}
-		// Public player commands (start, stop, volume, pitch and fade) take
-		// MusicPlayerInfo in r0. Do not mirror sequencing inside SoundMain.
-		if(!Ram(cpu.R[0]) || (cpu.R[0] & 3) || Word(cpu.R[0]+52,true) != Magic ||
-			Word(_info,true) != Magic || Word(cpu.R[0]+52) != Magic || _invalid) return;
+		uint32_t player = cpu.R[0];
+		if(_invalid || (player & 3) || !Ram(player) || Word(player+52) != Magic) return;
+
+		// SoundMain already ran the first fade step on the private bus.
+		// On the remaining game frames, run just MP2K's FadeOutBody so
+		// the outgoing song reaches silence before the game replaces it.
+		// Both live locks are held during this internal call. Check the
+		// fade counters and song before using the driver's Thumb routine.
+		uint32_t lock = Word(_info, true);
+		if(lock == Magic+1) {
+			if(_target || Word(player+52, true) != Magic+1 || Word(_info) != Magic) return;
+			uint32_t counters = Word(player+36); // fade interval and remaining ticks
+			if(!(counters & 0xFFFF) || counters != Word(player+36, true) || Word(player) != Word(player, true)) return;
+			static constexpr uint8_t fade[] = {
+				0xF0, 0xB5, 0x06, 0x1C, 0xB1, 0x8C, 0x00, 0x29,
+				0x5B, 0xD0, 0xF0, 0x8C, 0x01, 0x38, 0xF0, 0x84
+			};
+			uint32_t offset = pc - Rom;
+			if(offset >= _live._prgRomSize || _live._prgRomSize-offset < sizeof(fade) ||
+				memcmp(_live._prgRom + offset, fade, sizeof(fade))) return;
+			if(++_calls > 64) { _invalid = true; return; }
+			Run(cpu);
+			return;
+		}
+
+		// Public player commands (start, stop, volume, pitch and fade)
+		// take MusicPlayerInfo in r0 and run outside SoundMain.
+		if(lock != Magic || Word(player+52, true) != Magic) return;
 		if(++_calls > 64) { _invalid = true; return; }
 		// A RAM song header can change between cries or synthesized effects.
 		// Copy its fixed fields and track pointers, never the player cursor.

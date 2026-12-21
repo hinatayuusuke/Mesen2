@@ -38,6 +38,16 @@ static std::vector<uint8_t> save()
 	return state;
 }
 
+static double takeLevel()
+{
+	if(pcm.empty()) throw std::runtime_error("Missing audio samples");
+	double total = 0;
+	for(int sample : pcm) total += std::abs(sample);
+	double level = total / pcm.size();
+	pcm.clear();
+	return level;
+}
+
 int main(int argc, char** argv)
 {
 	if(argc != 4 || fs::file_size(argv[2]) != 16384) return 2;
@@ -63,7 +73,10 @@ int main(int argc, char** argv)
 		{"BYUJ", 800, 500},
 		// Group 3. Leave the opening music uninterrupted in both
 		// Brownie Brown games, including the two pitched PCM timers.
-		{"AMVJ", 1500, 0}, {"A88J", 800, 500}, {"AVSJ", 800, 0}
+		{"AMVJ", 1500, 0}, {"A88J", 800, 500}, {"AVSJ", 800, 0},
+		// Group 4. Skip Oriental Blue's opening fade for the steady
+		// music comparison. Leave Oukoku Geist's opening uninterrupted.
+		{"AORJ", 800, 500}, {"AECJ", 1050, 0}
 	};
 	auto scene = std::find_if(std::begin(scenes), std::end(scenes),
 		[&](auto& entry) { return !strcmp(entry.Code, code); });
@@ -142,6 +155,41 @@ int main(int argc, char** argv)
 		}
 		if(!active || fallback || std::none_of(pcm.begin(), pcm.end(), [](int16_t v) { return v != 0; }))
 			throw std::runtime_error("Audio transition dropped playback");
+		retro_unload_game();
+	}
+	if(!strcmp(code, "AORJ")) {
+		// Compare mean absolute samples before and near the end of
+		// the opening fade. The next song starts at game frame 2280.
+		start(rom, root, "400");
+		for(int i = 0; i < 2100; i++) step();
+		capture = true;
+		step(Toggle);
+		auto until = [frame = 1](int end) mutable {
+			while(frame < end) { step(); ++frame; }
+			return takeLevel();
+		};
+		until(33);
+		double before = until(38);
+		until(43);
+		double fading = until(47);
+		until(67);
+		double next = until(100);
+		if(!active || fallback || before < 1 || fading > before * 0.6 || next < before * 0.5)
+			throw std::runtime_error("Opening fade did not finish before song change");
+		retro_unload_game();
+	}
+	if(!strcmp(code, "AECJ")) {
+		// An explicit stop of all players precedes a new song. Both
+		// the silent gap and the return of music matter here.
+		start(rom, root, "400");
+		for(int i = 0; i < 1080; i++) step();
+		capture = true;
+		for(int i = 0; i < 600; i++) {
+			step((i == 0 ? Toggle : 0) | (i >= 320 && (i-320) % 60 < 2 ? Advance : 0));
+			if(i == 424 || i == 549) pcm.clear();
+			if(i == 499 && takeLevel() > 1) throw std::runtime_error("Players did not stop");
+		}
+		if(!active || fallback || takeLevel() < 1) throw std::runtime_error("Missing song after stop");
 		retro_unload_game();
 	}
 	if(fs::last_write_time(zip) != modified) throw std::runtime_error("Read-only profile modified");
