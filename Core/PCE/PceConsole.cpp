@@ -8,6 +8,7 @@
 #include "PCE/PceCpu.h"
 #ifdef LIBRETRO
 #include "PCE/PceTurboAudio.h"
+#include "Utilities/FolderUtilities.h"
 #endif
 #include "PCE/PceVdc.h"
 #include "PCE/PceVce.h"
@@ -40,6 +41,32 @@ void PceConsole::Reset()
 	_emu->ReloadRom(true);
 }
 
+#ifdef LIBRETRO
+// Some raw CUE/IMG dumps put INDEX 01 one sector before the IPL.
+// The System Card reads the IPL header in sector 1 of the data track.
+// Move only that track's start, leaving all other absolute LBAs intact.
+static void AlignCdBootTracks(DiscInfo& disc)
+{
+	for(auto& track : disc.Tracks) {
+		if(track.Format != TrackFormat::Mode1_2352 || !track.HasLeadIn ||
+			track.SectorCount < 3 || track.Size < 3 * DiscInfo::SectorSize) continue;
+		auto hasHeader = [&](uint32_t offset) {
+			vector<uint8_t> sector;
+			disc.ReadDataSector(track.FirstSector + offset, sector);
+			constexpr char id[] = "PC Engine CD-ROM SYSTEM";
+			return sector.size() == 2048 && !memcmp(sector.data() + 0x20, id, sizeof(id) - 1);
+		};
+		if(!hasHeader(1) && hasHeader(2)) {
+			track.FirstSector++;
+			track.StartPosition = DiscPosition::FromLba(track.FirstSector);
+			track.FileOffset += DiscInfo::SectorSize;
+			track.SectorCount--;
+			track.Size -= DiscInfo::SectorSize;
+		}
+	}
+}
+#endif
+
 LoadRomResult PceConsole::LoadRom(VirtualFile& romFile)
 {
 	PcEngineConfig& cfg = _emu->GetSettings()->GetPcEngineConfig();
@@ -61,6 +88,9 @@ LoadRomResult PceConsole::LoadRom(VirtualFile& romFile)
 			return LoadRomResult::Failure;
 		}
 
+#ifdef LIBRETRO
+		AlignCdBootTracks(disc);
+#endif
 		if(!LoadFirmware(disc, romData)) {
 			return LoadRomResult::Failure;
 		}
@@ -168,6 +198,32 @@ bool PceConsole::LoadFirmware(DiscInfo& disc, vector<uint8_t>& romData)
 		}
 	}
 
+#ifdef LIBRETRO
+	// Accept common aliases and copier headers without ever writing to system/.
+	for(const char* name : { "[BIOS] Super CD-ROM System (Japan) (v3.0).pce", "syscard3.pce",
+		"syscard3.bin", "syscard.pce", "syscard.bin",
+		"PC Engine CD-Rom System BIOS (1988)(NEC Home Electronics)(WD) - [V3.01].pce" }) {
+		VirtualFile card(FolderUtilities::CombinePath(FolderUtilities::GetFirmwareFolder(), name));
+		if(!card.IsValid() || card.GetSize() < 0x40000) continue;
+		uint32_t offset = card.GetSize() == 0x40200 || card.GetSize() == 0x60200 ? 512 : 0;
+		romData.clear();
+		if(!card.ReadChunk(romData, offset, 0x40000) || romData.size() != 0x40000) continue;
+
+		// Some dumps store bits D0..D7 in reverse order. Confirm the System
+		// Card signature in the last page before converting the whole image.
+		auto flip = [](uint8_t v) -> uint8_t {
+			v = (v >> 4) | (v << 4);
+			v = ((v & 0xCC) >> 2) | ((v & 0x33) << 2);
+			return ((v & 0xAA) >> 1) | ((v & 0x55) << 1);
+		};
+		constexpr char id[] = "PC Engine CD-ROM SYSTEM";
+		if(std::search(romData.end() - 256, romData.end(), id, id + sizeof(id) - 1,
+			[&](uint8_t b, char c) { return flip(b) == c; }) != romData.end()) {
+			std::transform(romData.begin(), romData.end(), romData.begin(), flip);
+		}
+		return true;
+	}
+#endif
 	return FirmwareHelper::LoadPceSuperCdFirmware(_emu, romData);
 }
 
@@ -205,6 +261,14 @@ bool PceConsole::IsSuperGrafxCard(uint32_t crc32)
 void PceConsole::ConfigureTurbo(unsigned speed, bool analyze, bool playback)
 {
 	_internalTurbo = speed > 100;
+	if(_romFormat == RomFormat::PceCdRom) {
+		_cdSpeed = playback ? speed : 0;
+		_psg->SetCdSpeed(playback ? speed : 100);
+		_cdrom->GetAudioPlayer().SetOutputSpeed(_cdSpeed);
+		if(!_turbo && analyze && !IsSuperGrafx()) _turbo = std::make_unique<PceTurboAudio>(*this);
+		if(_turbo) _turbo->Begin(speed, analyze, playback && speed > 100);
+		return;
+	}
 	if(!_turbo && (analyze || playback) && _romFormat == RomFormat::Pce && !_mapper && !IsSuperGrafx()) {
 		_turbo = std::make_unique<PceTurboAudio>(*this);
 	}
@@ -213,7 +277,7 @@ void PceConsole::ConfigureTurbo(unsigned speed, bool analyze, bool playback)
 
 bool PceConsole::UsesTurboAudio() const
 {
-	return _turbo && _turbo->Playing();
+	return _cdSpeed > 100 || (_turbo && _turbo->Playing());
 }
 #endif
 
@@ -473,7 +537,11 @@ void PceConsole::GetConsoleState(BaseState& baseState, ConsoleType consoleType)
 void PceConsole::Serialize(Serializer& s)
 {
 #ifdef LIBRETRO
-	if(!s.IsSaving()) _turbo.reset();
+	if(!s.IsSaving()) {
+		_turbo.reset();
+		_cdSpeed = 100;
+		_psg->SetCdSpeed(100);
+	}
 #endif
 	SV(_cpu);
 	SV(_vdc);

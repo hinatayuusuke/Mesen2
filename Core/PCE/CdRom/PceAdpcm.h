@@ -23,6 +23,10 @@ private:
 	HermiteResampler _resampler;
 
 	vector<int16_t> _samplesToPlay;
+#ifdef LIBRETRO
+	std::deque<int16_t> _voice;
+	void ClearVoice();
+#endif
 	int16_t _currentOutput = 0;
 	uint8_t _magnitude = 0;
 	uint8_t _dmaWriteCounter = 0;

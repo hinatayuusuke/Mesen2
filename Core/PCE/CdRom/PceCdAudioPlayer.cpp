@@ -33,6 +33,13 @@ void PceCdAudioPlayer::Play(uint32_t startSector, bool pause)
 		_state.CurrentSector = startSector;
 
 		_clockCounter = 0;
+#ifdef LIBRETRO
+		_sector = startSector;
+		_sample = _phase = 0;
+		_separate = _outputSpeed > 100;
+		_samplesToPlay.clear();
+		_resampler = HermiteResampler();
+#endif
 	}
 }
 
@@ -57,13 +64,61 @@ void PceCdAudioPlayer::SetIdle()
 	_seekDelay = 0;
 }
 
+#ifdef LIBRETRO
+void PceCdAudioPlayer::SetOutputSpeed(unsigned speed)
+{
+	if(!speed) {
+		// Explicitly disabling compensation returns to the drive position.
+		if(_separate) {
+			_resampler = HermiteResampler();
+			_samplesToPlay.clear();
+		}
+		_separate = false;
+		speed = 100;
+	}
+	if(speed != _outputSpeed) _phase = 0;
+	_outputSpeed = speed;
+	if(speed > 100 && !_separate) {
+		_sector = _state.CurrentSector;
+		_sample = _state.CurrentSample;
+		_separate = true;
+	}
+	// Keep the cursor after toggling back to 1x to avoid skipping ahead.
+}
+
+void PceCdAudioPlayer::QueueOutput()
+{
+	_phase += 100;
+	if(_phase < _outputSpeed) return;
+	_phase -= _outputSpeed;
+	if(_sector > _state.EndSector || _sector >= _disc->DiscSectorCount) {
+		if(_state.EndBehavior != CdPlayEndBehavior::Loop) return;
+		_sector = _state.StartSector;
+		_sample = 0;
+	}
+	_samplesToPlay.push_back(_disc->ReadLeftSample(_sector, _sample));
+	_samplesToPlay.push_back(_disc->ReadRightSample(_sector, _sample));
+	if(++_sample == 588) {
+		_sample = 0;
+		_sector++;
+	}
+}
+#endif
+
 void PceCdAudioPlayer::PlaySample()
 {
 	if(_state.Status == CdAudioStatus::Playing) {
 		_state.LeftSample = _disc->ReadLeftSample(_state.CurrentSector, _state.CurrentSample);
 		_state.RightSample = _disc->ReadRightSample(_state.CurrentSector, _state.CurrentSample);
-		_samplesToPlay.push_back(_state.LeftSample);
-		_samplesToPlay.push_back(_state.RightSample);
+#ifdef LIBRETRO
+		if(_separate) {
+			QueueOutput();
+		} else
+#endif
+		{
+			_samplesToPlay.push_back(_state.LeftSample);
+			_samplesToPlay.push_back(_state.RightSample);
+		}
 		_state.CurrentSample++;
 		if(_state.CurrentSample == 588) {
 			//588 samples per 2352-byte sector
@@ -120,7 +175,7 @@ void PceCdAudioPlayer::MixAudio(int16_t* out, uint32_t sampleCount, uint32_t sam
 	double volume = _cdrom->GetAudioFader().GetVolume(PceAudioFaderTarget::CdAudio);
 	_resampler.SetVolume(_emu->GetSettings()->GetPcEngineConfig().CdAudioVolume / 100.0 * volume);
 	_resampler.SetSampleRates(44100, sampleRate);
-	_resampler.Resample<true>(_samplesToPlay.data(), (uint32_t)_samplesToPlay.size() / 2, out, sampleCount, _state.Status == CdAudioStatus::Playing);
+	_resampler.Resample<true>(_samplesToPlay.data(), (uint32_t)_samplesToPlay.size() / 2, out, sampleCount, !_seekDelay && _state.Status == CdAudioStatus::Playing);
 	_samplesToPlay.clear();
 }
 
@@ -141,4 +196,11 @@ void PceCdAudioPlayer::Serialize(Serializer& s)
 	SV(_nextSubcodeSector);
 	SV(_seekDelay);
 	SV(_clockCounter);
+#ifdef LIBRETRO
+	if(!s.IsSaving()) {
+		SetOutputSpeed(0);
+		_samplesToPlay.clear();
+		_resampler = HermiteResampler();
+	}
+#endif
 }

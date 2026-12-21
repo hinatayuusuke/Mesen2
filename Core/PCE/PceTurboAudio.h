@@ -17,6 +17,12 @@ class PceTurboAudio final
 	DummyPceCpu _cpu;
 	PcePsg _psg;
 	uint8_t _ram[0x2000] = {};
+	// CD overlays may keep their driver, score and cursors in writable
+	// banks. Never reuse a cached HuCard address for these programs.
+	bool _cd = false;
+	vector<uint8_t> _overlay;
+	void SnapshotRam();
+	uint8_t* OverlayByte(uint8_t bank, uint16_t offset);
 	PceMemoryManagerState _bus = {};
 	vector<Entry> _stack;
 	vector<uint32_t> _common;
@@ -42,6 +48,7 @@ public:
 	bool Playing() const { return _playing; }
 	void Begin(unsigned speed, bool analyze, bool playback);
 	void EndFrame();
+	void RunTimer(uint64_t end);
 	void Call(const PceCpuState& state, uint16_t vector);
 	void Return(uint8_t sp);
 	void ObserveWrite(uint16_t addr, uint8_t value);

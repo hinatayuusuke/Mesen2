@@ -161,95 +161,6 @@ static bool FolderExists(const string& folder)
 #endif
 }
 
-static bool CreatePceFirmwareStub(const string& systemFolder, string& createdPath, string& backupPath)
-{
-	if(systemFolder.empty()) {
-		return false;
-	}
-
-	static const vector<string> firmwareSources = { "syscard3.pce", "syscard3.bin", "syscard.pce", "syscard.bin" };
-	const string targetName = "[BIOS] Super CD-ROM System (Japan) (v3.0).pce";
-	string target = FolderUtilities::CombinePath(systemFolder, targetName);
-	createdPath.clear();
-	backupPath.clear();
-
-	VirtualFile targetFile(target);
-	if(targetFile.IsValid() && targetFile.GetSize() == 0x40000) {
-		return false;
-	}
-
-	for(const string& sourceName : firmwareSources) {
-		string sourcePath = FolderUtilities::CombinePath(systemFolder, sourceName);
-		VirtualFile sourceFile(sourcePath);
-		if(!sourceFile.IsValid()) {
-			continue;
-		}
-
-		uint64_t sourceSize = sourceFile.GetSize();
-		if(sourceSize < 0x40000) {
-			continue;
-		}
-
-		vector<uint8_t> sourceData;
-		if(!sourceFile.ReadFile(sourceData) || sourceData.size() < 0x40000) {
-			continue;
-		}
-
-		size_t sourceOffset = 0;
-		if(sourceSize == 0x60200 || sourceSize == 0x40200) {
-			sourceOffset = 0x200;
-		}
-
-		if(targetFile.IsValid()) {
-			backupPath = target + ".libretro.bak";
-			int backupIndex = 1;
-			while(utf8::ifstream(backupPath, std::ios::binary).good()) {
-				backupPath = target + ".libretro.bak" + std::to_string(backupIndex);
-				backupIndex++;
-			}
-			if(!VfsIo::Rename(target, backupPath)) {
-				backupPath.clear();
-				break;
-			}
-		}
-
-		utf8::ofstream out(target, std::ios::binary | std::ios::trunc);
-		if(!out) {
-			if(!backupPath.empty()) {
-				VfsIo::Rename(backupPath, target);
-			}
-			continue;
-		}
-
-		out.write((const char*)sourceData.data() + sourceOffset, 0x40000);
-		out.close();
-
-		VirtualFile verified(target);
-		if(verified.IsValid() && verified.GetSize() == 0x40000) {
-			createdPath = target;
-			return true;
-		}
-
-		if(!backupPath.empty()) {
-			VfsIo::Rename(backupPath, target);
-		}
-	}
-
-	return false;
-}
-
-static void RestorePceFirmwareStub(const string& createdPath, const string& backupPath)
-{
-	if(createdPath.empty()) {
-		return;
-	}
-
-	if(!backupPath.empty()) {
-		VfsIo::Rename(backupPath, createdPath);
-	} else {
-		VfsIo::Remove(createdPath);
-	}
-}
 static std::shared_ptr<LibretroKeyManager> _keyManager;
 static std::unique_ptr<LibretroMessageManager> _message_manager;
 static NesTurbo _turbo;
@@ -581,7 +492,8 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 		if(consoleType == ConsoleType::PcEngine) {
 			if(matches(TurboEnabled) || matches(TurboMultiplier) || matches(TurboButton) ||
 				matches(TurboExclusive) || matches(TurboAnalysis) || matches(TurboNormalAudio)) {
-				return _emu->GetConsole()->GetRomFormat() == RomFormat::Pce;
+				RomFormat format = _emu->GetConsole()->GetRomFormat();
+				return format == RomFormat::Pce || format == RomFormat::PceCdRom;
 			}
 			return matches(MesenAudioSampleRate) || matches(MesenControllerTurboSpeed) || matches(MesenOverscanLeft) ||
 				matches(MesenOverscanRight) || matches(MesenOverscanTop) || matches(MesenOverscanBottom) ||
@@ -794,7 +706,7 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 				"Automatically analyze supported NES, SNES, GBA and PC Engine HuCard games and save or extend verified profiles. Turn off to keep saved profiles unchanged.", NULL, "audio",
 				{{ "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL }}, "enabled" },
 			{ TurboNormalAudio, "Audio - Normal Speed Audio", "Normal Speed Audio",
-				"Use built-in and saved profiles to keep audio at normal speed during NES/SNES/GBA/PCE Turbo. Turn off to speed up audio with the game.", NULL, "audio",
+				"Keep supported music and PCE CD audio at normal speed. CD playback needs no driver profile. Turn off to speed up audio with the game.", NULL, "audio",
 				{{ "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL }}, "enabled" },
 			{ TurboExclusive, "Input - NES/SNES/GBA/PCE Turbo Toggle Exclusive", "NES/SNES/GBA/PCE Turbo Toggle Exclusive",
 				"Off keeps the button's original action, including FDS disk controls. On reserves it for speed changes.", NULL, "input",
@@ -2038,7 +1950,8 @@ void libretro_probe_inputs(const char* tag)
 			auto consoleIf = _emu->GetConsole();
 			bool snes = consoleIf->GetConsoleType() == ConsoleType::Snes;
 			bool gba = consoleIf->GetConsoleType() == ConsoleType::Gba;
-			bool pce = consoleIf->GetConsoleType() == ConsoleType::PcEngine && consoleIf->GetRomFormat() == RomFormat::Pce;
+			bool pce = consoleIf->GetConsoleType() == ConsoleType::PcEngine &&
+				(consoleIf->GetRomFormat() == RomFormat::Pce || consoleIf->GetRomFormat() == RomFormat::PceCdRom);
 			if((pce || gba || snes || consoleIf->GetConsoleType() == ConsoleType::Nes) && _keyManager) {
 				if(!pce && !snes && !gba) static_cast<NesConsole*>(consoleIf.get())->SetTurboAudioPlayback(_turbo.NormalSpeedAudio);
 				bool down = _keyManager->BeginTurboFrame(_turbo.Button, _turbo.Enabled && _turbo.Exclusive);
@@ -2181,6 +2094,9 @@ void libretro_probe_inputs(const char* tag)
 				return false;
 			}
 			memcpy(data, out.data(), out.size());
+			if(_console && _console->GetRomFormat() == RomFormat::PceCdRom) {
+				memset(static_cast<uint8_t*>(data) + out.size(), 0, size - out.size());
+			}
 			return true;
 		} catch(...) {
 			return false;
@@ -2458,10 +2374,10 @@ void libretro_probe_inputs(const char* tag)
 				break;
 		}
 
-		const bool huCard = consoleType == ConsoleType::PcEngine && _emu && _emu->GetConsole() &&
-			_emu->GetConsole()->GetRomFormat() == RomFormat::Pce;
-		if((consoleType == ConsoleType::Nes || consoleType == ConsoleType::Snes || consoleType == ConsoleType::Gba || huCard) && _turbo.Enabled) {
-			const char* label = huCard ? "PCE Turbo Toggle" : consoleType == ConsoleType::Gba ? "GBA Turbo Toggle" :
+		const bool pceTurbo = consoleType == ConsoleType::PcEngine && _emu && _emu->GetConsole() &&
+			(_emu->GetConsole()->GetRomFormat() == RomFormat::Pce || _emu->GetConsole()->GetRomFormat() == RomFormat::PceCdRom);
+		if((consoleType == ConsoleType::Nes || consoleType == ConsoleType::Snes || consoleType == ConsoleType::Gba || pceTurbo) && _turbo.Enabled) {
+			const char* label = pceTurbo ? "PCE Turbo Toggle" : consoleType == ConsoleType::Gba ? "GBA Turbo Toggle" :
 				consoleType == ConsoleType::Snes ? "SNES Turbo Toggle" : "NES Turbo Toggle";
 			auto button = std::find_if(desc.begin(), desc.end(), [](const retro_input_descriptor& d) {
 				return d.port == 0 && d.id == _turbo.Button;
@@ -2848,17 +2764,6 @@ void libretro_probe_inputs(const char* tag)
 
 		// Attempt to load the ROM via the Emulator API
 		bool result = false;
-		string tempPceFirmwarePath;
-		string tempPceFirmwareBackup;
-		if(romData.GetFileExtension() == ".cue") {
-			char *systemFolder;
-			if(env_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &systemFolder) && systemFolder) {
-				if(CreatePceFirmwareStub(string(systemFolder), tempPceFirmwarePath, tempPceFirmwareBackup)) {
-					fprintf(stderr, "[libretro] Created temporary PCE firmware stub: %s\n", tempPceFirmwarePath.c_str());
-					fflush(stderr);
-				}
-			}
-		}
 		try {
 			// Do not instruct the emulator to stop any existing ROM here - letting it avoid
 			// the Stop() path which can trigger complex shutdown behavior inside a libretro host.
@@ -2879,12 +2784,6 @@ void libretro_probe_inputs(const char* tag)
 			fprintf(stderr, "[libretro] LoadRom threw unknown exception\n");
 			fflush(stderr);
 			result = false;
-		}
-
-		if(!tempPceFirmwarePath.empty()) {
-			RestorePceFirmwareStub(tempPceFirmwarePath, tempPceFirmwareBackup);
-			fprintf(stderr, "[libretro] Restored temporary PCE firmware stub: %s\n", tempPceFirmwarePath.c_str());
-			fflush(stderr);
 		}
 
 		if(result) {
@@ -2966,7 +2865,15 @@ void libretro_probe_inputs(const char* tag)
 			// Compute a safe save state size to report to the frontend
 			std::stringstream ss;
 			_emu->Serialize(ss, true, 0);
-			_saveStateSize = ((ss.str().size() + 0x400) & ~0x3FF);
+			if(_console->GetRomFormat() == RomFormat::PceCdRom) {
+				// CD states include a variable-length SCSI sector buffer. Arcade
+				// RAM is only serialized after its first access. Reserve it up
+				// front, plus room for sector data and compression overhead.
+				size_t extra = _emu->GetSettings()->GetPcEngineConfig().CdRomType == PceCdRomType::Arcade ? 0x200000 : 0;
+				_saveStateSize = (ss.str().size() + extra + 0x2000 + 0xffff) & ~size_t(0xffff);
+			} else {
+				_saveStateSize = ((ss.str().size() + 0x400) & ~0x3FF);
+			}
 
 			// Update memory maps (still a stubbed implementation for now)
 			retro_set_memory_maps();

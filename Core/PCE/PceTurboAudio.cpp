@@ -14,6 +14,11 @@ PceTurboAudio::PceTurboAudio(PceConsole& console) :
 	_cpu(console._emu, &_memory), _psg(console._emu, nullptr)
 {
 	_cpu._turbo = this;
+	_cd = console.GetRomFormat() == RomFormat::PceCdRom;
+	if(_cd) {
+		_overlay.resize(0x20 * 0x2000);
+		return;
+	}
 	_hash = console._turboImageHash;
 	NesTurboAudioStorage storage(_hash);
 	_generation = storage.Generation();
@@ -40,7 +45,9 @@ string PceTurboAudio::Profile() const
 
 void PceTurboAudio::Stop()
 {
-	_console._psg->_muted = false;
+	_console._psg->_cdDriverWrite = false;
+	_console._psg->_cdTimer = nullptr;
+	_console._psg->_muted = _console._psg->_cdOutput != nullptr;
 	_playing = false;
 	_depth = _missed = 0;
 	_stack.clear();
@@ -69,10 +76,11 @@ void PceTurboAudio::Begin(unsigned speed, bool analyze, bool playback)
 		auto& timer = _console._timer->GetState();
 		auto& psg = _console._psg->GetState();
 		if((_key & Timer) ? TimerReady() : (psg.LeftVolume || psg.RightVolume)) {
-			memcpy(_ram, _memory._workRam, sizeof(_ram));
-			_psg.CopyPlaybackState(*_console._psg);
+			SnapshotRam();
+			if(!_cd) _psg.CopyPlaybackState(*_console._psg);
 			_start = _console.GetMasterClock();
-			_nextIrq = _start + timer.Scaler + timer.Counter * 3072;
+			_nextIrq = (_cd ? _console._psg->_cdClock : _start) + timer.Scaler + timer.Counter * 3072;
+			if(_cd && (_key & Timer)) _console._psg->_cdTimer = this;
 			_reload = timer.ReloadValue;
 			_console._psg->_muted = true;
 			_playing = true;
@@ -95,7 +103,7 @@ void PceTurboAudio::Discover()
 				_common = {entry.Key};
 				break;
 			}
-			if(entry.Key && (entry.Key >> 16) < 128) _common.push_back(entry.Key);
+			if(entry.Key && (entry.Key >> 16) < (_cd ? 0x88u : 0x80u)) _common.push_back(entry.Key);
 		}
 	} else {
 		_common.erase(std::remove_if(_common.begin(), _common.end(), [&](uint32_t key) {
@@ -114,8 +122,9 @@ void PceTurboAudio::Call(const PceCpuState& state, uint16_t vector)
 	_stack.push_back({key, state.SP});
 	if(!key || key != _key || _depth) return;
 	_depth = (unsigned)_stack.size();
+	if(_cd && _playing) _console._psg->_cdDriverWrite = true;
 	if(_analyze) {
-		memcpy(_ram, _memory._workRam, sizeof(_ram));
+		SnapshotRam();
 		_reload = _console._timer->GetState().ReloadValue;
 		_index = 0;
 		Execute(state);
@@ -132,6 +141,7 @@ void PceTurboAudio::Return(uint8_t sp)
 	while(!_stack.empty() && uint8_t(sp - _stack.back().Sp - 1) < 128) {
 		if(_stack.size() == _depth) {
 			_depth = 0;
+			if(_cd) _console._psg->_cdDriverWrite = false;
 			if(_analyze) Verify();
 		}
 		_stack.pop_back();
@@ -144,6 +154,8 @@ void PceTurboAudio::Verify()
 	if(_events.empty() || ++_matches < 12) return;
 	_verified = true;
 	_analyze = false;
+	// Disc programs can replace code in place. Verify again after a reload.
+	if(_cd) return;
 	NesTurboAudioSaveOptions options;
 	options.ExpectedHash = &_generation;
 	if(NesTurboAudioStorage(_hash).Save(Profile(), {}, options).empty()) {
@@ -151,6 +163,22 @@ void PceTurboAudio::Verify()
 	} else {
 		MessageManager::DisplayMessage("PCE Turbo", "Normal-speed audio profile ready");
 	}
+}
+
+void PceTurboAudio::SnapshotRam()
+{
+	memcpy(_ram, _memory._workRam, sizeof(_ram));
+	if(_cd) {
+		for(unsigned bank = 0x68; bank <= 0x87; ++bank) {
+			if(auto* dest = OverlayByte(bank, 0)) memcpy(dest, _memory._readBanks[bank], 0x2000);
+		}
+	}
+}
+
+uint8_t* PceTurboAudio::OverlayByte(uint8_t bank, uint16_t offset)
+{
+	if(!_cd || bank < 0x68 || bank > 0x87 || !_memory._writeBanks[bank]) return nullptr;
+	return &_overlay[(bank - 0x68) * 0x2000 + offset];
 }
 
 void PceTurboAudio::ObserveWrite(uint16_t addr, uint8_t value)
@@ -161,7 +189,10 @@ void PceTurboAudio::ObserveWrite(uint16_t addr, uint8_t value)
 	if(bank != 0xFF) {
 		// All game commands, including repeated writes of the same song
 		// number, reach the private driver. Its own cursors stay private.
-		if(_playing && !_depth && bank >= 0xF8 && bank <= 0xFB) _ram[addr] = value;
+		if(_playing && !_depth) {
+			if(bank >= 0xF8 && bank <= 0xFB) _ram[addr] = value;
+			else if(auto* dest = OverlayByte(bank, addr)) *dest = value;
+		}
 		return;
 	}
 	if(addr == 0xC00 && _playing && !_depth && (_key & Timer)) _reload = value & 127;
@@ -179,7 +210,7 @@ void PceTurboAudio::ObserveWrite(uint16_t addr, uint8_t value)
 			if(_index >= _events.size() || _events[_index].Reg != reg || _events[_index].Value != value) _invalid = true;
 			else _index++;
 		}
-	} else if(_playing && !_depth) {
+	} else if(!_cd && _playing && !_depth) {
 		_psg.Write(reg, value);
 	}
 }
@@ -206,6 +237,10 @@ uint8_t PceTurboAudio::Read(uint16_t addr, MemoryOperationType type)
 {
 	uint8_t bank = _bus.Mpr[addr >> 13];
 	addr &= 0x1FFF;
+	if(_cd) {
+		if(auto* src = OverlayByte(bank, addr)) return *src;
+		if(bank >= 0x40 && bank <= 0x43) _invalid = true;
+	}
 	if(bank < 128) return _memory._readBanks[bank][addr];
 	if(bank >= 0xF8 && bank <= 0xFB) return _ram[addr];
 	// Some noise channels use a null wave pointer. The 32-byte copy
@@ -228,6 +263,7 @@ void PceTurboAudio::Write(uint16_t addr, uint8_t value)
 	uint8_t bank = _bus.Mpr[addr >> 13];
 	addr &= 0x1FFF;
 	if(bank >= 0xF8 && bank <= 0xFB) _ram[addr] = value;
+	else if(auto* dest = OverlayByte(bank, addr)) *dest = value;
 	else if(bank == 0xFF && addr >= 0x800 && addr < 0xC00 && _events.size() < 2048) {
 		_events.push_back({_cycles, uint8_t(addr & 15), value});
 	} else if(bank == 0xFF && (_key & Timer) && addr == 0x0C00) {
@@ -253,6 +289,17 @@ void PceTurboAudio::WriteMpr(uint8_t mask, uint8_t value)
 void PceTurboAudio::Render(uint64_t at)
 {
 	if(_invalid) return;
+	// The CD output PSG clocks the mixer for CD-DA and ADPCM too.
+	// Replace only writes from the verified routine on that PSG.
+	if(_cd) {
+		auto& output = _console._psg->_cdOutput;
+		if(!output) return;
+		for(auto event : _events) {
+			if(_key & Timer) output->_privateClock = std::max(output->_privateClock, at + event.Clock);
+			output->Write(event.Reg, event.Value);
+		}
+		return;
+	}
 	for(auto event : _events) {
 		_psg._privateClock = std::max(_psg._privateClock, at + event.Clock);
 		_psg.Write(event.Reg, event.Value);
@@ -265,6 +312,22 @@ bool PceTurboAudio::TimerReady() const
 	return _console._timer->GetState().Enabled &&
 		_memory._state.Mpr[7] == ((_key >> 16) & 255) &&
 		(_memory.DebugRead(0xFFFA) | (_memory.DebugRead(0xFFFB) << 8)) == uint16_t(_key);
+}
+
+void PceTurboAudio::RunTimer(uint64_t end)
+{
+	// The divider takes the current reload before raising the IRQ.
+	// A tempo change in the handler applies to the following period.
+	while(_nextIrq < end && !_invalid) {
+		uint64_t at = _nextIrq;
+		_nextIrq += (_reload + 1) * 3072;
+		PceCpuState irq = {};
+		irq.PC = uint16_t(_key);
+		irq.SP = 0xFC;
+		irq.PS = PceCpuFlags::Interrupt;
+		Execute(irq);
+		Render(at);
+	}
 }
 
 void PceTurboAudio::EndFrame()
@@ -282,23 +345,14 @@ void PceTurboAudio::EndFrame()
 		uint64_t end = _start + _console.GetMasterClock() - _origin;
 		if(_key & Timer) {
 			if(!TimerReady()) _invalid = true;
-			// The divider takes the current reload before raising the IRQ.
-			// A tempo change in the handler applies to the following period.
-			while(_nextIrq < end && !_invalid) {
-				uint64_t at = _nextIrq;
-				_nextIrq += (_reload + 1) * 3072;
-				PceCpuState irq = {};
-				irq.PC = uint16_t(_key);
-				irq.SP = 0xFC;
-				irq.PS = PceCpuFlags::Interrupt;
-				Execute(irq);
-				Render(at);
-			}
+			if(!_cd) RunTimer(end);
 			_tick = true;
 		}
-		_psg._privateClock = std::max(end, _psg._privateClock);
-		_psg.Run();
-		_psg.PlayQueuedAudio();
+		if(!_cd) {
+			_psg._privateClock = std::max(end, _psg._privateClock);
+			_psg.Run();
+			_psg.PlayQueuedAudio();
+		}
 		_start = end;
 		if(_tick) _missed = 0;
 		else _missed++;
@@ -307,6 +361,9 @@ void PceTurboAudio::EndFrame()
 	if(_invalid || _missed > 3) {
 		Stop();
 		_heard = false;
+		if(_cd) {
+			_verified = false;
+		}
 		if(!_verified) {
 			_key = _matches = _samples = 0;
 			_common.clear();

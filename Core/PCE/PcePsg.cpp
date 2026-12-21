@@ -1,5 +1,8 @@
 #include "pch.h"
 #include "PCE/PcePsg.h"
+#ifdef LIBRETRO
+#include "PCE/PceTurboAudio.h"
+#endif
 #include "PCE/PceConsole.h"
 #include "Shared/Emulator.h"
 #include "Shared/EmuSettings.h"
@@ -63,6 +66,9 @@ uint32_t PcePsg::GetLfoCh1PeriodOffset()
 void PcePsg::Write(uint16_t addr, uint8_t value)
 {
 	Run();
+#ifdef LIBRETRO
+	if(_cdOutput && !_cdDriverWrite) _cdOutput->Write(addr, value);
+#endif
 
 	switch(addr & 0x0F) {
 		case 0: _state.ChannelSelect = value & 0x07; break;
@@ -100,6 +106,15 @@ void PcePsg::Run()
 {
 #ifdef LIBRETRO
 	uint64_t clock = _console ? _console->GetMasterClock() : _privateClock;
+	if(_cdOutput) {
+		uint64_t ticks = (clock - _cdLastClock) * 100 + _cdFraction;
+		_cdLastClock = clock;
+		_cdFraction = ticks % _cdSpeed;
+		_cdClock += ticks / _cdSpeed;
+		if(_cdTimer) _cdTimer->RunTimer(_cdClock);
+		_cdOutput->_privateClock = std::max(_cdOutput->_privateClock, _cdClock);
+		_cdOutput->Run();
+	}
 #else
 	uint64_t clock = _console->GetMasterClock();
 #endif
@@ -168,6 +183,7 @@ void PcePsg::PlayQueuedAudio()
 	uint32_t sampleCount = (uint32_t)blip_read_samples(_leftChannel, _soundBuffer, PcePsg::MaxSamples, 1);
 	blip_read_samples(_rightChannel, _soundBuffer + 1, PcePsg::MaxSamples, 1);
 #ifdef LIBRETRO
+	if(_cdOutput) _cdOutput->PlayQueuedAudio();
 	if(!_muted)
 #endif
 		_soundMixer->PlayAudioBuffer(_soundBuffer, sampleCount, PcePsg::SampleRate);
@@ -177,6 +193,24 @@ void PcePsg::PlayQueuedAudio()
 }
 
 #ifdef LIBRETRO
+// Mirror live writes at their game timestamps, but clock the output
+// oscillators in real time. Do not change the emulated PSG or IRQ timing.
+void PcePsg::SetCdSpeed(unsigned speed)
+{
+	if(_cdSpeed == speed) return;
+	_cdSpeed = speed;
+	_cdFraction = 0;
+	_cdLastClock = _console->GetMasterClock();
+	if(speed > 100 && !_cdOutput) {
+		_cdOutput = std::make_unique<PcePsg>(_emu, nullptr);
+		_cdOutput->CopyPlaybackState(*this);
+		_cdClock = _cdOutput->_privateClock;
+	} else if(speed == 100) {
+		_cdOutput.reset();
+	}
+	_muted = _cdOutput != nullptr;
+}
+
 void PcePsg::CopyPlaybackState(PcePsg& source)
 {
 	_state = source._state;

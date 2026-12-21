@@ -31,6 +31,15 @@ PceAdpcm::~PceAdpcm()
 	delete[] _ram;
 }
 
+#ifdef LIBRETRO
+void PceAdpcm::ClearVoice()
+{
+	_voice.clear();
+	_samplesToPlay.clear();
+	_resampler = HermiteResampler();
+}
+#endif
+
 void PceAdpcm::Reset()
 {
 	_state.PlayRequest = false;
@@ -96,6 +105,11 @@ void PceAdpcm::ProcessFlags()
 
 void PceAdpcm::SetControl(uint8_t value)
 {
+#ifdef LIBRETRO
+	if((value & 0x80) || ((_state.Control & 0x20) && !(value & 0x20) && _state.Playing)) {
+		ClearVoice();
+	}
+#endif
 	if((value & 0x02) && !(_state.Control & 0x02)) {
 		_state.WriteAddress = _state.AddressPort - ((value & 0x01) ? 0 : 1);
 		LogDebug("[ADPCM] Update write addr");
@@ -312,6 +326,10 @@ void PceAdpcm::PlaySample()
 	}
 
 	if(_state.PlayRequest) {
+#ifdef LIBRETRO
+		// A new line takes priority over the previous voice.
+		if(_console->CdSpeed() > 100 || !_voice.empty()) ClearVoice();
+#endif
 		_state.PlayRequest = false;
 		_state.Playing = true;
 		_currentOutput = 2048;
@@ -343,16 +361,42 @@ void PceAdpcm::PlaySample()
 	}
 
 	int16_t out = (_currentOutput - 2048) * 10;
+#ifdef LIBRETRO
+	if(_console->CdSpeed() > 100 || !_voice.empty()) {
+		// Only buffer decoded mono samples. DMA, RAM and end/half IRQs
+		// continue to follow game time. Bound streaming to one ADPCM RAM.
+		if(_voice.size() >= 0x20000) _voice.pop_front();
+		_voice.push_back(out);
+		return;
+	}
+#endif
 	_samplesToPlay.push_back(out);
 	_samplesToPlay.push_back(out);
 }
 
 void PceAdpcm::MixAudio(int16_t* out, uint32_t sampleCount, uint32_t sampleRate)
 {
+#ifdef LIBRETRO
+	if(!_console->CdSpeed() && !_voice.empty()) ClearVoice();
+#endif
 	double freq = 32000.0 / (16 - (_state.PlaybackRate & 0x0F));
 	double volume = _cdrom->GetAudioFader().GetVolume(PceAudioFaderTarget::Adpcm);
 	_resampler.SetVolume(_emu->GetSettings()->GetPcEngineConfig().AdpcmVolume / 100.0 * volume);
 	_resampler.SetSampleRates(freq, sampleRate);
+#ifdef LIBRETRO
+	if(!_voice.empty() && sampleRate) {
+		// Leave a few resampled frames in reserve so short mixer callbacks
+		// don't insert duplicate samples at fractional rates.
+		uint32_t pending = _resampler.GetPendingCount();
+		size_t count = pending < sampleCount ?
+			std::min(_voice.size(), size_t(std::ceil((sampleCount - pending + 4) * freq / sampleRate))) : 0;
+		for(size_t i = 0; i < count; i++) {
+			_samplesToPlay.push_back(_voice.front());
+			_samplesToPlay.push_back(_voice.front());
+			_voice.pop_front();
+		}
+	}
+#endif
 	_resampler.Resample<true>(_samplesToPlay.data(), (uint32_t)_samplesToPlay.size() / 2, out, sampleCount, _state.Playing);
 	_samplesToPlay.clear();
 }
@@ -382,6 +426,9 @@ void PceAdpcm::Serialize(Serializer& s)
 	SV(_clocksPerSample);
 	SV(_nextSampleCounter);
 	SV(_dmaWriteCounter);
+#ifdef LIBRETRO
+	if(!s.IsSaving()) ClearVoice();
+#endif
 
 	if(!s.IsSaving()) {
 		_needExec = true;

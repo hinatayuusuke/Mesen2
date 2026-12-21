@@ -5,6 +5,7 @@
 #include "PCE/PcePsgChannel.h"
 #include "Utilities/ISerializable.h"
 
+class PceTurboAudio;
 class Emulator;
 class PceConsole;
 class SoundMixer;
@@ -27,6 +28,13 @@ private:
 	uint64_t _lastClock = 0;
 #ifdef LIBRETRO
 	bool _muted = false;
+	unique_ptr<PcePsg> _cdOutput;
+	bool _cdDriverWrite = false;
+	PceTurboAudio* _cdTimer = nullptr;
+	uint64_t _cdClock = 0;
+	unsigned _cdSpeed = 100;
+	uint64_t _cdLastClock = 0;
+	unsigned _cdFraction = 0;
 	uint64_t _privateClock = 0;
 	void CopyPlaybackState(PcePsg& source);
 #endif
@@ -57,6 +65,9 @@ public:
 	void Run();
 
 	void PlayQueuedAudio();
+#ifdef LIBRETRO
+	void SetCdSpeed(unsigned speed);
+#endif
 
 	void Serialize(Serializer& s) override;
 };

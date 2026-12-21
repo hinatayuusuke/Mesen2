@@ -42,6 +42,7 @@ private:
 #ifdef LIBRETRO
 	unique_ptr<PceTurboAudio> _turbo;
 	bool _internalTurbo = false;
+	unsigned _cdSpeed = 100;
 	string _turboImageHash;
 #endif
 
@@ -71,6 +72,7 @@ public:
 #ifdef LIBRETRO
 	void ConfigureTurbo(unsigned speed, bool analyze, bool playback);
 	bool UsesTurboAudio() const;
+	unsigned CdSpeed() const { return _cdSpeed; }
 	bool UsesInternalTurbo() const { return _internalTurbo; }
 #endif
 

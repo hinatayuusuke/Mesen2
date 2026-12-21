@@ -26,6 +26,15 @@ class PceCdAudioPlayer final : public IAudioProvider, public ISerializable
 	uint32_t _seekDelay = 0;
 
 	HermiteResampler _resampler;
+#ifdef LIBRETRO
+	// Output-only cursor. The drive still advances and raises IRQs at full speed.
+	unsigned _outputSpeed = 100;
+	unsigned _phase = 0;
+	uint32_t _sector = 0;
+	uint32_t _sample = 0;
+	bool _separate = false;
+	void QueueOutput();
+#endif
 
 	void PlaySample();
 	void ProcessAudioPlaybackStart();
@@ -36,6 +45,9 @@ public:
 	PceCdAudioPlayer(Emulator* emu, PceCdRom* cdrom, DiscInfo& disc);
 
 	void Play(uint32_t startSector, bool pause);
+#ifdef LIBRETRO
+	void SetOutputSpeed(unsigned speed);
+#endif
 	void SetEndPosition(uint32_t endSector, CdPlayEndBehavior endBehavior);
 	void Stop() { _state.Status = CdAudioStatus::Stopped; }
 	void Pause() { _state.Status = CdAudioStatus::Paused; }
