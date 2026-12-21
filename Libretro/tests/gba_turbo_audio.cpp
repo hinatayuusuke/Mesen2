@@ -55,7 +55,12 @@ int main(int argc, char** argv)
 		// the dialogue too early yields a silent reference.
 		{"AGFJ", 800, 500}, {"BZ6J", 800, 500}, {"BZ4J", 800, 500},
 		{"AE7J", 1000, 0}, {"AXVJ", 800, 500}, {"AFXJ", 800, 500},
-		{"ATOJ", 800, 500}, {"ASBJ", 800, 500}
+		{"ATOJ", 800, 500}, {"ASBJ", 800, 500},
+		// Group 2. Avoid the opening transition in Gyakuten Saiban 3 and the silent
+		// name-entry screen in Tales. Use the uninterrupted opening there.
+		{"A6BJ", 800, 500}, {"A3JJ", 1800, 500}, {"BMGJ", 800, 500},
+		{"AMTJ", 800, 500}, {"AB4J", 800, 500}, {"AN8J", 3400, 0},
+		{"BYUJ", 800, 500}
 	};
 	auto scene = std::find_if(std::begin(scenes), std::end(scenes),
 		[&](auto& entry) { return !strcmp(entry.Code, code); });
@@ -120,6 +125,18 @@ int main(int argc, char** argv)
 	if(std::none_of(pcm.begin(), pcm.end(), [](int16_t v) { return v != 0; }))
 		throw std::runtime_error("Silent playback after reload");
 	retro_unload_game();
+	// The Fusion intro starts a sound and then issues fades while
+	// running fast. A missing DMA3 fill used to drop out of playback.
+	// The sound changes earlier at 4x, so compare activity, not music.
+	if(!strcmp(code, "AMTJ")) {
+		start(rom, root, "400");
+		for(int i = 0; i < 1130; i++) step();
+		capture = true;
+		for(int i = 0; i < 320; i++) step(i == 0 ? Toggle : 0);
+		if(!active || fallback || std::none_of(pcm.begin(), pcm.end(), [](int16_t v) { return v != 0; }))
+			throw std::runtime_error("Fusion transition dropped playback");
+		retro_unload_game();
+	}
 	if(fs::last_write_time(zip) != modified) throw std::runtime_error("Read-only profile modified");
 	retro_deinit();
 	fs::remove(root / "gba_bios.bin");

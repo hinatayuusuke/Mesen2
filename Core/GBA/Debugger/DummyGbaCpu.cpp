@@ -62,7 +62,14 @@ void DummyGbaCpu::StartRoutine(const GbaCpuState& state)
 
 void DummyGbaCpu::StepRoutine()
 {
-	if(_state.CPSR.Thumb || CheckConditions(_state.Pipeline.Execute.OpCode >> 28)) Exec<false, false>();
+	// MidiKey2Freq is used by some sequencers for each new note.
+	// Only the isolated audio runner takes this exception. Ordinary
+	// debugger probes continue to skip software interrupts.
+	if(_state.CPSR.Thumb && _state.Pipeline.Execute.OpCode == 0xDF1F) {
+		EnterException(GbaCpuMode::Supervisor, GbaCpuVector::SoftwareIrq);
+	} else if(_state.CPSR.Thumb || CheckConditions(_state.Pipeline.Execute.OpCode >> 28)) {
+		Exec<false, false>();
+	}
 	if(_state.Pipeline.ReloadRequested) ReloadPipeline();
 	ProcessPipeline();
 }

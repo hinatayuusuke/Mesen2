@@ -134,6 +134,7 @@ private:
 	void Idle(uint8_t cycleCount);
 
 	void ProcessException(GbaCpuMode mode, GbaCpuVector vector);
+	void EnterException(GbaCpuMode mode, GbaCpuVector vector);
 	void CheckForIrqs();
 
 	__forceinline bool CheckConditions(uint32_t condCode)

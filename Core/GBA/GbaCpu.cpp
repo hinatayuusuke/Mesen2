@@ -134,6 +134,12 @@ void GbaCpu::CheckForIrqs()
 void GbaCpu::ProcessException(GbaCpuMode mode, GbaCpuVector vector)
 {
 #ifndef DUMMYCPU
+	EnterException(mode, vector);
+#endif
+}
+
+void GbaCpu::EnterException(GbaCpuMode mode, GbaCpuVector vector)
+{
 	GbaCpuFlags cpsr = _state.CPSR;
 	SwitchMode(mode);
 	GetSpsr() = cpsr;
@@ -142,7 +148,6 @@ void GbaCpu::ProcessException(GbaCpuMode mode, GbaCpuVector vector)
 	_state.R[14] = _state.Pipeline.Decode.Address;
 	_state.R[15] = (uint32_t)vector;
 	_state.Pipeline.ReloadRequested = true;
-#endif
 }
 
 uint32_t GbaCpu::ReadCode(GbaAccessModeVal mode, uint32_t addr)

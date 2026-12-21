@@ -17,9 +17,10 @@ class GbaTurboAudio final : private DummyGbaCpu
 	uint32_t _dma[2] = {};
 	uint32_t _source[2] = {}, _period = 0, _length = 0;
 	uint64_t _nextSample = 0, _target = 0, _start = 0;
-	unsigned _budget = 0, _matches = 0, _missed = 0, _calls = 0, _wait = 0;
+	unsigned _budget = 0, _routineBudget = 0, _matches = 0, _missed = 0, _calls = 0, _wait = 0;
 	bool _changed[2] = {};
 	bool _analyze = false, _verified = false, _playing = false, _invalid = false;
+	bool _fusion = false;
 	bool _first = false, _tick = false, _scanned = false;
 
 	uint8_t* Ram(uint32_t addr, bool live = false);
@@ -33,6 +34,10 @@ class GbaTurboAudio final : private DummyGbaCpu
 	bool Signature(uint32_t pc, bool alternate) const;
 	void Scan();
 	bool Ready();
+	bool ReadyFusion();
+	bool FusionSignature(uint32_t pc) const;
+	bool FusionCommand(uint32_t pc, uint32_t caller) const;
+	uint32_t SoundInfo();
 	bool HasPostMix() const;
 	bool Routed(unsigned fifo) const;
 	void Enter(const GbaCpuState& cpu);
@@ -52,6 +57,12 @@ public:
 		uint32_t pc = cpu.Pipeline.Execute.Address;
 		if(_return && pc == _return) Verify();
 		if(!cpu.CPSR.Thumb) return;
+		if(_fusion) {
+			if(pc == _base) Enter(cpu);
+			else if(_playing && (cpu.Pipeline.Execute.OpCode & 0xFF00) == 0xB500 &&
+				FusionCommand(pc, cpu.R[14])) Enter(cpu);
+			return;
+		}
 		if(pc == _base || (_alternate && pc == _alternate) ||
 			(_playing && pc - _base < 0x2200 && pc - _base >= 0xC00 &&
 			 (cpu.Pipeline.Execute.OpCode & 0xFF00) == 0xB500)) {
