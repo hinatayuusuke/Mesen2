@@ -50,7 +50,12 @@ int main(int argc, char** argv)
 	struct Scene { const char* Code; int Frames; int InputUntil; };
 	const Scene scenes[] = {
 		{"BPEJ", 870, 500}, {"BPRJ", 760, 500}, {"BE8J", 760, 500},
-		{"AFEJ", 1050, 920}, {"BZ5J", 1050, 920}, {"AGSJ", 1100, 0}, {"A3UJ", 760, 500}
+		{"AFEJ", 1050, 920}, {"BZ5J", 1050, 920}, {"AGSJ", 1100, 0}, {"A3UJ", 760, 500},
+		// Group 1. Let the FE7 intro run uninterrupted. Advancing to
+		// the dialogue too early yields a silent reference.
+		{"AGFJ", 800, 500}, {"BZ6J", 800, 500}, {"BZ4J", 800, 500},
+		{"AE7J", 1000, 0}, {"AXVJ", 800, 500}, {"AFXJ", 800, 500},
+		{"ATOJ", 800, 500}, {"ASBJ", 800, 500}
 	};
 	auto scene = std::find_if(std::begin(scenes), std::end(scenes),
 		[&](auto& entry) { return !strcmp(entry.Code, code); });
@@ -89,10 +94,11 @@ int main(int argc, char** argv)
 		} else {
 			if(!active || fallback || pcm.size() != 2 * size_t(320 * 44100.0 / 59.72750056960583))
 				throw std::runtime_error("Playback interruption or sample count mismatch");
-			double score = similarity(reference, pcm);
-			std::printf("%s %s%% music similarity %.6f\n", code, rate, score);
+			double left = similarity(reference, pcm);
+			double right = similarity(reference, pcm, true);
+			std::printf("%s %s%% music similarity L %.6f R %.6f\n", code, rate, left, right);
 			std::fflush(stdout);
-			if(score < 0.98) throw std::runtime_error("Unexpected music timing");
+			if(!(left >= 0.98 && right >= 0.98)) throw std::runtime_error("Unexpected music timing");
 			if(percent == 200 && save() != doubleState) throw std::runtime_error("Game state changed");
 		}
 		retro_unload_game();

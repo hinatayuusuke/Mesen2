@@ -54,6 +54,15 @@ bool GbaTurboAudio::Signature(uint32_t pc, bool alternate) const
 	if((pc & 3) || offset >= _live._prgRomSize || _live._prgRomSize - offset < 132) return false;
 	const uint8_t* rom = _live._prgRom + offset;
 	if(alternate) {
+		// Later Camelot variant checks the stack first, then mixes two
+		// samples per input sample into external buffers. Validate both
+		// literal loads and the doubled block offset before using them.
+		if(!memcmp(rom, "\x05\xA1\x0D\xC9\x69\x46\x81\x42", 8)) {
+			return _live._prgRomSize - offset >= 136 &&
+				!memcmp(rom+28, "Smsh\xF0\x7F\x00\x03", 8) &&
+				!memcmp(rom+76, "\x0A\x4D\x0D\x4C\x64\x78", 6) &&
+				!memcmp(rom+90, "\x5A\x00\x4A\x43", 4);
+		}
 		// Alternate mixer with reversed literal pool (Camelot).
 		return !memcmp(rom, "\x1B\x48\x00\x68\x19\x4A\x03\x68\x9A\x42\x01\xD0", 12) &&
 			!memcmp(rom+108, "Smsh\xF0\x7F\x00\x03", 8);
@@ -69,7 +78,7 @@ void GbaTurboAudio::Scan()
 	_scanned = true;
 	for(uint32_t i = 0; i + 132 <= _live._prgRomSize; i += 4) {
 		if(_live._prgRom[i] == 0x1A && Signature(Rom+i, false)) _base = Rom+i;
-		if(_live._prgRom[i] == 0x1B && Signature(Rom+i, true)) _alternate = Rom+i;
+		if((_live._prgRom[i] == 0x1B || _live._prgRom[i] == 5) && Signature(Rom+i, true)) _alternate = Rom+i;
 	}
 }
 
@@ -117,8 +126,12 @@ void GbaTurboAudio::PrivateWrite(GbaAccessModeVal mode, uint32_t addr, uint32_t 
 	unsigned size = Width(mode);
 	addr &= ~(size - 1);
 	if(auto p = Ram(addr)) {
-		if(!_playing && addr - (_info + Pcm) < BankSize * 2 && memcmp(p, &value, size)) {
-			_changed[(addr - _info - Pcm) / BankSize] = true;
+		if(!_playing) {
+			for(unsigned i = 0; i < 2; i++) {
+				if(_buffer[i] && addr - _buffer[i] < _length && memcmp(p, &value, size)) {
+					_changed[i] = true;
+				}
+			}
 		}
 		memcpy(p, &value, size);
 	} else if(addr - 0x04000060 < 0x40) {
@@ -142,6 +155,23 @@ bool GbaTurboAudio::Run(const GbaCpuState& cpu)
 	StartRoutine(cpu);
 	const auto& state = PeekState();
 	uint32_t end = cpu.R[14] & ~1u;
+	if(cpu.Pipeline.Execute.Address == _alternate && HasPostMix()) {
+		// This driver returns intermediate samples. Its caller checks r0
+		// then calls the ARM output stage in IWRAM. Run both stages and
+		// compare the live buffers at the same point after the second call.
+		uint32_t offset = end - Rom;
+		if(offset >= _live._prgRomSize || _live._prgRomSize - offset < 12) {
+			_invalid = true;
+			return false;
+		}
+		auto call = _live._prgRom + offset;
+		if(memcmp(call, "\x00\x28\x03\xD1", 4) || call[5] != 0x4B ||
+			memcmp(call + 6, "\x08\x20\x9E\x46\x00\xF8", 6)) {
+			_invalid = true;
+			return false;
+		}
+		end += 12;
+	}
 	while(_budget && !_invalid) {
 		_budget--;
 		StepRoutine();
@@ -151,22 +181,55 @@ bool GbaTurboAudio::Run(const GbaCpuState& cpu)
 	return false;
 }
 
+bool GbaTurboAudio::HasPostMix() const
+{
+	// The stack-guarded entry identified by Signature starts with ADR r1.
+	return _alternate && _live._prgRom[_alternate - Rom] == 0x05;
+}
+
+bool GbaTurboAudio::Routed(unsigned fifo) const
+{
+	auto& apu = _live._apu->_state;
+	return fifo ? apu.EnableLeftB || apu.EnableRightB : apu.EnableLeftA || apu.EnableRightA;
+}
+
 bool GbaTurboAudio::Ready()
 {
 	auto info = Word(InfoPtr, true);
-	if(!Ram(info,true) || !Ram(info + Pcm + BankSize * 2 - 1,true) || (info & 3) || Word(info,true) != Magic) return false;
-	auto frames = *Ram(info+11,true);
-	auto samples = Word(info+16,true);
+	if(!Ram(info, true) || !Ram(info + Pcm + BankSize * 2 - 1, true) || (info & 3) || Word(info, true) != Magic) return false;
+	unsigned frames = *Ram(info + 11, true);
+	auto samples = Word(info + 16, true);
 	auto& timer = _live._timer->GetState().Timer[0];
-	auto& dma = _live._dmaController->GetState();
-	if(_live._apu->_state.TimerA || _live._apu->_state.TimerB || !timer.Enabled || timer.PrescaleMask || frames < 2 || samples < 64 || samples > BankSize / frames ||
-		samples * (65536 - timer.ReloadValue) != FrameCycles) return false;
-	for(unsigned i = 0; i < 2; i++) {
-		auto& ch = dma.Ch[1+i];
-		if(!ch.Enabled || ch.Trigger != GbaDmaTrigger::Special || ch.Source != info + Pcm + i * BankSize ||
-			ch.Destination != 0x040000A0 + i * 4) return false;
+	if(!timer.Enabled || timer.PrescaleMask || frames < 2 || samples < 64 || samples > BankSize / frames) return false;
+
+	uint32_t pcm = info + Pcm;
+	_counter = info + 4;
+	unsigned scale = 1;
+	if(HasPostMix()) {
+		// LDR r5 and LDR r4 at offsets 76 and 78 select the external
+		// PCM base and the block index at byte 1 of a separate structure.
+		const uint8_t* mixer = _live._prgRom + (_alternate - Rom);
+		memcpy(&pcm, mixer + 120, 4);
+		memcpy(&_counter, mixer + 132, 4);
+		_counter++;
+		scale = 2;
 	}
-	return true;
+	if(!Ram(_counter, true) || *Ram(_counter, true) > frames ||
+		samples * scale * (65536 - timer.ReloadValue) != FrameCycles) return false;
+	_length = samples * scale * frames;
+	auto& dma = _live._dmaController->GetState();
+	for(unsigned i = 0; i < 2; i++) {
+		_buffer[i] = 0;
+		if(!Routed(i)) continue; // The other DMA may be used by the display.
+		auto& ch = dma.Ch[1+i];
+		uint32_t addr = pcm + i * BankSize * scale;
+		if(!Ram(addr, true) || !Ram(addr + _length - 1, true) || (addr & 3) ||
+			(i ? _live._apu->_state.TimerB : _live._apu->_state.TimerA) ||
+			!ch.Enabled || ch.Trigger != GbaDmaTrigger::Special || ch.Source != addr ||
+			ch.Destination != 0x040000A0 + i * 4) return false;
+		_buffer[i] = addr;
+	}
+	return _buffer[0] || _buffer[1];
 }
 
 void GbaTurboAudio::Copy()
@@ -176,8 +239,8 @@ void GbaTurboAudio::Copy()
 	_info = Word(InfoPtr);
 	_apu.CopyPlaybackState(*_live._apu);
 	_invalid = false;
-	_length = Word(_info+16) * *Ram(_info+11);
 	for(unsigned i = 0; i < 2; i++) {
+		if(!_buffer[i]) continue;
 		auto& ch = _live._dmaController->GetState().Ch[1+i];
 		_source[i] = (ch.SrcLatch - ch.Source) % _length;
 	}
@@ -192,9 +255,10 @@ void GbaTurboAudio::Advance(uint64_t until)
 		_apu._privateClock = _nextSample;
 		_apu.Run();
 		for(unsigned i = 0; i < 2; i++) {
+			if(!_buffer[i]) continue;
 			auto& fifo = _apu._fifo[i];
 			if(fifo.Size() <= 3) {
-				auto data = Ram(_info + Pcm + BankSize * i);
+				auto data = Ram(_buffer[i]);
 				for(unsigned j = 0; j < 16; j++) {
 					fifo.Push(data[_source[i]], j & 3, (j & 3) == 3);
 					if(++_source[i] == _length) _source[i] = 0;
@@ -270,7 +334,7 @@ void GbaTurboAudio::Enter(const GbaCpuState& cpu)
 			_apu._muted = true;
 			_changed[0] = _changed[1] = false;
 			if(Run(cpu)) {
-				_return = cpu.R[14] & ~1u;
+				_return = PeekState().Pipeline.Execute.Address;
 			} else {
 				_matches = 0;
 				_wait = 30;
@@ -283,10 +347,10 @@ void GbaTurboAudio::Enter(const GbaCpuState& cpu)
 	if(!_target || _tick || _invalid || Word(_info,true) != Magic) return;
 	_tick = true;
 	Advance(std::min(_target, _target - FrameCycles + _live.GetMasterClock() - _start));
-	auto& count = *Ram(_info+4);
+	auto& count = *Ram(_counter);
 	// SoundVSync rotates the PCM ring once per display period.
 	if(_first) {
-		count = *Ram(_info+4,true);
+		count = *Ram(_counter, true);
 		_first = false;
 	} else {
 		count = count > 1 ? count - 1 : *Ram(_info+11);
@@ -302,7 +366,8 @@ void GbaTurboAudio::EndFrame()
 	_target = 0;
 	if(_tick) _missed = 0;
 	else _missed++;
-	if(_invalid || _missed > 3 || Word(InfoPtr, true) != _info ||
+	if(Routed(0) != bool(_buffer[0]) || Routed(1) != bool(_buffer[1]) ||
+		_invalid || _missed > 3 || Word(InfoPtr, true) != _info ||
 		_period != 65536u - _live._timer->GetState().Timer[0].ReloadValue ||
 		Word(_info+16, true) != Word(_info+16) || *Ram(_info+11, true) != *Ram(_info+11)) {
 		if(_invalid) _wait = 60;
@@ -313,11 +378,12 @@ void GbaTurboAudio::EndFrame()
 void GbaTurboAudio::Verify()
 {
 	_return = 0;
-	// Compare both complete PCM rings, and require a newly mixed block.
+	// Compare all active PCM rings, and require a newly mixed block.
 	// A no-op call with residual samples in RAM is not evidence.
 	bool audible = false;
 	for(unsigned i = 0; i < 2; i++) {
-		auto addr = _info + Pcm + BankSize * i;
+		if(!_buffer[i]) continue;
+		auto addr = _buffer[i];
 		auto bytes = Ram(addr);
 		if(memcmp(bytes, Ram(addr,true), _length)) {
 			_matches = 0;

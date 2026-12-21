@@ -7,7 +7,7 @@
 
 // Compare the spectrum in consecutive 1/15-second windows. Direct sample
 // equality would reject harmless changes in oscillator phase and DMA timing.
-static double similarity(const std::vector<int16_t>& normal, const std::vector<int16_t>& fast)
+static double similarity(const std::vector<int16_t>& normal, const std::vector<int16_t>& fast, bool rightChannel = false)
 {
 	constexpr size_t window = 2940;
 	double sum = 0;
@@ -19,7 +19,7 @@ static double similarity(const std::vector<int16_t>& normal, const std::vector<i
 			auto magnitude = [&](const std::vector<int16_t>& samples) {
 				double p = 0, q = 0;
 				for(size_t j = 0; j < window; ++j) {
-					double next = samples[i + 2 * j] + coeff * p - q;
+					double next = samples[i + 2 * j + rightChannel] + coeff * p - q;
 					q = p;
 					p = next;
 				}

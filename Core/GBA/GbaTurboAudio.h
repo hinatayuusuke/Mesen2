@@ -12,6 +12,8 @@ class GbaTurboAudio final : private DummyGbaCpu
 	uint8_t _ewram[0x40000], _iwram[0x8000];
 	string _hash, _generation;
 	uint32_t _base = 0, _alternate = 0, _info = 0, _return = 0;
+	// Only FIFOs actually routed to the speakers are part of this stream.
+	uint32_t _buffer[2] = {}, _counter = 0;
 	uint32_t _dma[2] = {};
 	uint32_t _source[2] = {}, _period = 0, _length = 0;
 	uint64_t _nextSample = 0, _target = 0, _start = 0;
@@ -31,6 +33,8 @@ class GbaTurboAudio final : private DummyGbaCpu
 	bool Signature(uint32_t pc, bool alternate) const;
 	void Scan();
 	bool Ready();
+	bool HasPostMix() const;
+	bool Routed(unsigned fifo) const;
 	void Enter(const GbaCpuState& cpu);
 	void Verify();
 	string Profile() const;
