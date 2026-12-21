@@ -1,6 +1,10 @@
 #include "pch.h"
 #include "PCE/Debugger/DummyPceCpu.h"
 
+#ifdef LIBRETRO
+#include "PCE/PceTurboAudio.h"
+#endif
+
 #define DUMMYCPU
 #define PceCpu DummyPceCpu
 #include "PCE/PceCpu.cpp"
@@ -16,6 +20,12 @@ DummyPceCpu::DummyPceCpu(Emulator* emu, PceMemoryManager* memoryManager)
 
 uint8_t DummyPceCpu::MemoryRead(uint16_t addr, MemoryOperationType type)
 {
+#ifdef LIBRETRO
+	if(_turbo) {
+		_turbo->Cycle();
+		return _turbo->Read(addr, type);
+	}
+#endif
 	uint8_t value = _memoryManager->DebugRead(addr);
 	LogMemoryOperation(addr, value, type);
 	return value;
@@ -23,6 +33,13 @@ uint8_t DummyPceCpu::MemoryRead(uint16_t addr, MemoryOperationType type)
 
 void DummyPceCpu::MemoryWrite(uint16_t addr, uint8_t value, MemoryOperationType type)
 {
+#ifdef LIBRETRO
+	if(_turbo) {
+		_turbo->Cycle();
+		_turbo->Write(addr, value);
+		return;
+	}
+#endif
 	LogMemoryOperation(addr, value, type);
 }
 

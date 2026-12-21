@@ -19,6 +19,7 @@ class PceTimer;
 class PceMemoryManager final : public ISerializable
 {
 private:
+	friend class PceTurboAudio;
 	Emulator* _emu = nullptr;
 	CheatManager* _cheatManager = nullptr;
 	PceConsole* _console = nullptr;

@@ -98,7 +98,11 @@ void PcePsg::Write(uint16_t addr, uint8_t value)
 
 void PcePsg::Run()
 {
+#ifdef LIBRETRO
+	uint64_t clock = _console ? _console->GetMasterClock() : _privateClock;
+#else
 	uint64_t clock = _console->GetMasterClock();
+#endif
 	uint32_t clocksToRun = clock - _lastClock;
 	PcEngineConfig& cfg = _emu->GetSettings()->GetPcEngineConfig();
 	while(clocksToRun >= 6) {
@@ -163,11 +167,31 @@ void PcePsg::PlayQueuedAudio()
 
 	uint32_t sampleCount = (uint32_t)blip_read_samples(_leftChannel, _soundBuffer, PcePsg::MaxSamples, 1);
 	blip_read_samples(_rightChannel, _soundBuffer + 1, PcePsg::MaxSamples, 1);
-	_soundMixer->PlayAudioBuffer(_soundBuffer, sampleCount, PcePsg::SampleRate);
+#ifdef LIBRETRO
+	if(!_muted)
+#endif
+		_soundMixer->PlayAudioBuffer(_soundBuffer, sampleCount, PcePsg::SampleRate);
 	_clockCounter = 0;
 
 	UpdateSoundOffset();
 }
+
+#ifdef LIBRETRO
+void PcePsg::CopyPlaybackState(PcePsg& source)
+{
+	_state = source._state;
+	for(unsigned i = 0; i < 6; i++) {
+		_channels[i].GetState() = source._channels[i].GetState();
+	}
+	_lastClock = _privateClock = source._lastClock;
+	_clockCounter = 0;
+	_prevLeftOutput = _prevRightOutput = 0;
+	blip_clear(_leftChannel);
+	blip_clear(_rightChannel);
+	UpdateSoundOffset();
+	UpdateOutput(_emu->GetSettings()->GetPcEngineConfig());
+}
+#endif
 
 void PcePsg::Serialize(Serializer& s)
 {

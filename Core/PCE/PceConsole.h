@@ -3,6 +3,7 @@
 #include "Shared/Interfaces/IConsole.h"
 
 class PceCpu;
+class PceTurboAudio;
 class PceVdc;
 class PceVpc;
 class PceVce;
@@ -21,6 +22,7 @@ enum class PceConsoleType;
 class PceConsole final : public IConsole
 {
 private:
+	friend class PceTurboAudio;
 	Emulator* _emu;
 
 	unique_ptr<PceCpu> _cpu;
@@ -36,6 +38,12 @@ private:
 	unique_ptr<IPceMapper> _mapper;
 	unique_ptr<HesFileData> _hesData;
 	RomFormat _romFormat = RomFormat::Pce;
+
+#ifdef LIBRETRO
+	unique_ptr<PceTurboAudio> _turbo;
+	bool _internalTurbo = false;
+	string _turboImageHash;
+#endif
 
 	static bool IsPopulousCard(uint32_t crc32);
 	static bool IsSuperGrafxCd(DiscInfo& disc);
@@ -60,6 +68,11 @@ public:
 	LoadRomResult LoadRom(VirtualFile& romFile) override;
 
 	void RunFrame() override;
+#ifdef LIBRETRO
+	void ConfigureTurbo(unsigned speed, bool analyze, bool playback);
+	bool UsesTurboAudio() const;
+	bool UsesInternalTurbo() const { return _internalTurbo; }
+#endif
 
 	void ProcessEndOfFrame();
 

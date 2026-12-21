@@ -185,6 +185,11 @@ void PceVpc::ProcessStartFrame()
 		_skipRender = true;
 	} else {
 		_skipRender =
+#ifdef LIBRETRO
+			// A wall-time render skip changes the emulated VRAM open bus.
+			// Keep intermediate frames deterministic during core turbo.
+			!_console->UsesInternalTurbo() &&
+#endif
 			!_emu->GetSettings()->GetPcEngineConfig().DisableFrameSkipping &&
 			!_emu->GetRewindManager()->IsRewinding() &&
 			!_emu->GetVideoRenderer()->IsRecording() &&

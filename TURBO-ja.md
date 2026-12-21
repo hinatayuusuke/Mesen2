@@ -12,23 +12,51 @@
 
 | 分類 | 項目 | 設定 |
 |---|---|---|
-| System | NES/SNES/GBA Turbo | 全体のスイッチ。初期値はOnです。Offにすると等速に戻り、自動解析と音声補正を停止してボタンを通常のゲーム入力に戻します。 |
-| System | NES/SNES/GBA Turbo Speed | 1、1.5、2、2.5、3、4倍。初期値は2倍です。 |
+| System | NES/SNES/GBA/PCE Turbo | 全体のスイッチ。初期値はOnです。Offにすると等速に戻り、自動解析と音声補正を停止してボタンを通常のゲーム入力に戻します。 |
+| System | NES/SNES/GBA/PCE Turbo Speed | 1、1.5、2、2.5、3、4倍。初期値は2倍です。 |
 | Audio | Audio Auto Analysis | 自動解析・追加解析と保存を行います。初期値はOnです。Offでは既存の解析ファイルを更新しません。 |
 | Audio | Normal Speed Audio | 倍速時に内蔵設定や保存済みの解析結果を使って音声を等速に保ちます。初期値はOnです。Offでは音声もゲームと一緒に速くなります。 |
 | Video | Aspect Ratio | NES・FDS・SNES用。Auto（初期値）は従来の比率を維持します。Pixel Perfectは元のドットを正方形で表示します。 |
-| Input | NES/SNES/GBA Turbo Toggle | ポート1のRetroPadの16ボタンから1つ選びます。初期値はR3です。 |
-| Input | NES/SNES/GBA Turbo Toggle Exclusive | 初期値はOffで、トグルと元の操作を兼用します。Onにすると従来どおりトグル専用になります。 |
+| Input | NES/SNES/GBA/PCE Turbo Toggle | ポート1のRetroPadの16ボタンから1つ選びます。初期値はR3です。 |
+| Input | NES/SNES/GBA/PCE Turbo Toggle Exclusive | 初期値はOffで、トグルと元の操作を兼用します。Onにすると従来どおりトグル専用になります。 |
 
-音声設定はゲーム中に個別に切り替えられます。解析結果を固定して使うには **Audio Auto Analysis** だけをOffにします。解析と保存だけ行い、ゲームと同じ倍率で音を聴くには **Normal Speed Audio** だけをOffにします。両方をOffにしても、NES/SNES/GBA TurboがOnなら倍速操作を使えます。
+音声設定はゲーム中に個別に切り替えられます。解析結果を固定して使うには **Audio Auto Analysis** だけをOffにします。解析と保存だけ行い、ゲームと同じ倍率で音を聴くには **Normal Speed Audio** だけをOffにします。両方をOffにしても、NES/SNES/GBA/PCE TurboがOnなら倍速操作を使えます。
 
 画面比率を反映するには、RetroArchの「設定 → 映像 → スケーリング → アスペクト比」を **Core Provided（コア提供）** にしてください。ゲーム中に切り替えられます。Pixel Perfectでは、NES・FDSでは切り取りなしで256×240（16:15）、上下を8ドットずつ切り取ると256×224（8:7）になります。SNESでは切り取りなしの通常解像度が256×239で、高解像度時も同じ比率です。
 
 ドットを均一な大きさでくっきり表示するには、RetroArch側で整数倍スケーリングをオン、バイリニアフィルタリングとシェーダーをオフにし、コア側のNTSC FilterをDisabledにします。
 
-物理ボタンの変更は「クイックメニュー → コントロール → ポート1のコントロール」で行います。兼用時は元の操作名が残り、例えばAを選ぶと押すたびにA入力と倍速切り替えが同時に行われます。FDSのディスク操作などと重なる場合は、R3を使うか **NES/SNES/GBA Turbo Toggle Exclusive** をOnにしてください。専用時の操作名は機種に応じて **NES Turbo Toggle**、**SNES Turbo Toggle**、**GBA Turbo Toggle** のいずれか です。
+物理ボタンの変更は「クイックメニュー → コントロール → ポート1のコントロール」で行います。兼用時は元の操作名が残り、例えばAを選ぶと押すたびにA入力と倍速切り替えが同時に行われます。FDSのディスク操作などと重なる場合は、R3を使うか **NES/SNES/GBA/PCE Turbo Toggle Exclusive** をOnにしてください。専用時の操作名は機種に応じて **NES Turbo Toggle**、**SNES Turbo Toggle**、**GBA Turbo Toggle**、**PCE Turbo Toggle** のいずれかです。
 
 RetroArch標準の早送りを同時に使うと、コアへの呼び出し自体が速くなります。音声等速の確認時は標準の早送り、先読み、巻き戻しをオフにしてください。
+
+## PCエンジンの等速音声（Huカード）
+
+通常のHuカード（`.pce`）はBIOSなしで使用できます。初回は **Audio Auto Analysis** と **Normal Speed Audio** をOnにしてゲームを起動してください。解析中でも倍速に切り替えられます。等速再生の準備ができるまでは音声もゲームの速度に合わせます。
+
+PSGへの書き込みに共通するサブルーチンや割り込みを、メモリバンクと実行アドレスから探します。候補を別のHuC6280実行環境で動かし、PSGへの書き込み順と値がゲーム側と一致したことを確認して、セーブ先の `TurboAudio/<元のROMのSHA-1>.zip` に保存します。ROMやBIOS、RAMの内容は保存しません。解析をOffにしても保存済みの設定を利用できます。
+
+倍速中もゲーム側のCPUと割り込みはそのまま動きます。出力側では専用のRAMとPSGを使用します。曲や効果音の開始、音量変更などゲーム側からの指示を取り込み、演奏処理は等速で進めます。タイマー割り込みで演奏する場合は、出力側でも周期の変更を追跡します。等速に戻しても演奏は続きます。ステートを復元するとゲーム側の再生位置から再開します。
+
+- 日本版で検証したのは『桃太郎伝説ターボ』『桃太郎伝説II』『桃太郎伝説外伝 第一集』『魔界八犬伝SHADA』『邪聖剣ネクロマンサー』の序盤です。
+- 未対応の入出力や演奏処理の中断を検出した場合はゲーム側の音声に戻ります。DDAによるサンプリング再生、特殊マッパー、SuperGrafx、CD-ROM²、HESは今回の等速音声の対象外です。
+- 内蔵の倍速動作中は、映像メモリの読み出し結果を維持するため実時間を基準にした描画省略を抑止します。高倍率で処理が追いつかない場合は倍率を下げてください。
+
+### Huカードの回帰テスト（Linux）
+
+コアのビルド後、5本をそれぞれ下記のテストに渡します。初回解析、保存済み設定の再利用、1.5・2・2.5・3・4倍速でのゲーム状態の一致、左右のBGMのスペクトル類似度（各0.98以上）、トグル操作、ステート復元を確認します。比較区間は起動後280フレームから出力320フレームです。2倍速では排他設定をOnにしてトグルをAに割り当てます。
+
+```sh
+g++ -std=c++17 -O2 -ILibretro Libretro/tests/pce_turbo_audio.cpp -L. -l:mesen2_turbo_libretro.so -Wl,-rpath,'$ORIGIN' -o pce_turbo_audio
+./pce_turbo_audio /path/to/game.pce "$(mktemp -d)/pce"
+```
+
+次のテストは独自の小さなHuカードプログラムを生成し、4倍速でのバンク切り替え、フェード、選曲、効果音、音符の進行を確認します。市販のROMは不要です。
+
+```sh
+g++ -std=c++17 -O2 -ILibretro Libretro/tests/pce_psg_commands.cpp -L. -l:mesen2_turbo_libretro.so -Wl,-rpath,'$ORIGIN' -o pce_psg_commands
+./pce_psg_commands "$(mktemp -d)/commands"
+```
 
 ## ゲームボーイアドバンスの等速音声
 

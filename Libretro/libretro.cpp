@@ -353,15 +353,17 @@ public:
 		// Forward frames (bufferSize is frame count)
 		if(_turbo.Speed() > 100 && _console &&
 			(_console->GetConsoleType() == ConsoleType::Nes || _console->GetConsoleType() == ConsoleType::Snes ||
-			 _console->GetConsoleType() == ConsoleType::Gba)) {
+			 _console->GetConsoleType() == ConsoleType::Gba || _console->GetConsoleType() == ConsoleType::PcEngine)) {
+			bool pce = _console->GetConsoleType() == ConsoleType::PcEngine;
 			bool gba = _console->GetConsoleType() == ConsoleType::Gba;
 			bool snes = _console->GetConsoleType() == ConsoleType::Snes;
-			bool compensated = gba ? static_cast<GbaConsole*>(_console.get())->UsesTurboAudio() :
+			bool compensated = pce ? static_cast<PceConsole*>(_console.get())->UsesTurboAudio() :
+				gba ? static_cast<GbaConsole*>(_console.get())->UsesTurboAudio() :
 				snes ? static_cast<SnesConsole*>(_console.get())->GetSpc()->UsesTurboAudio() :
 				static_cast<NesConsole*>(_console.get())->UsesNesTurboAudio();
 			if(compensated != _compensated) {
 				_compensated = compensated;
-				if(logCallback) logCallback(RETRO_LOG_INFO, "%s Turbo: %s\n", gba ? "GBA" : snes ? "SNES" : "NES",
+				if(logCallback) logCallback(RETRO_LOG_INFO, "%s Turbo: %s\n", pce ? "PCE" : gba ? "GBA" : snes ? "SNES" : "NES",
 					compensated ? "normal-speed driver active." : "native audio fallback.");
 			}
 			_turbo.Append(outPtr, bufferSize, compensated);
@@ -577,6 +579,10 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 		}
 
 		if(consoleType == ConsoleType::PcEngine) {
+			if(matches(TurboEnabled) || matches(TurboMultiplier) || matches(TurboButton) ||
+				matches(TurboExclusive) || matches(TurboAnalysis) || matches(TurboNormalAudio)) {
+				return _emu->GetConsole()->GetRomFormat() == RomFormat::Pce;
+			}
 			return matches(MesenAudioSampleRate) || matches(MesenControllerTurboSpeed) || matches(MesenOverscanLeft) ||
 				matches(MesenOverscanRight) || matches(MesenOverscanTop) || matches(MesenOverscanBottom) ||
 				matches(MesenPceConsoleType) || matches(MesenPceCdRomType) ||
@@ -780,20 +786,20 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 		// Core Options v2: Definitions
 		static const retro_core_option_v2_definition option_defs[] = {
 			// System category
-			{ TurboEnabled, "System - NES/SNES/GBA Turbo", "NES/SNES/GBA Turbo", "Enable the speed toggle and the selected NES/SNES/GBA Turbo audio features. Disable to return to normal speed and release the toggle button.", NULL, "system",
+			{ TurboEnabled, "System - NES/SNES/GBA/PCE Turbo", "NES/SNES/GBA/PCE Turbo", "Enable the speed toggle and the selected NES/SNES/GBA/PCE Turbo audio features. Disable to return to normal speed and release the toggle button.", NULL, "system",
 				{{ "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL }}, "enabled" },
-			{ TurboMultiplier, "System - NES/SNES/GBA Turbo Speed", "NES/SNES/GBA Turbo Speed", "Game speed while the toggle is active.", NULL, "system",
+			{ TurboMultiplier, "System - NES/SNES/GBA/PCE Turbo Speed", "NES/SNES/GBA/PCE Turbo Speed", "Game speed while the toggle is active.", NULL, "system",
 				{{ "100", "1x" }, { "150", "1.5x" }, { "200", "2x" }, { "250", "2.5x" }, { "300", "3x" }, { "400", "4x" }, { NULL, NULL }}, "200" },
 			{ TurboAnalysis, "Audio - Audio Auto Analysis", "Audio Auto Analysis",
-				"Automatically analyze supported NES, SNES and GBA games and save or extend verified profiles. Turn off to keep saved profiles unchanged.", NULL, "audio",
+				"Automatically analyze supported NES, SNES, GBA and PC Engine HuCard games and save or extend verified profiles. Turn off to keep saved profiles unchanged.", NULL, "audio",
 				{{ "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL }}, "enabled" },
 			{ TurboNormalAudio, "Audio - Normal Speed Audio", "Normal Speed Audio",
-				"Use built-in and saved profiles to keep audio at normal speed during NES/SNES/GBA Turbo. Turn off to speed up audio with the game.", NULL, "audio",
+				"Use built-in and saved profiles to keep audio at normal speed during NES/SNES/GBA/PCE Turbo. Turn off to speed up audio with the game.", NULL, "audio",
 				{{ "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL }}, "enabled" },
-			{ TurboExclusive, "Input - NES/SNES/GBA Turbo Toggle Exclusive", "NES/SNES/GBA Turbo Toggle Exclusive",
+			{ TurboExclusive, "Input - NES/SNES/GBA/PCE Turbo Toggle Exclusive", "NES/SNES/GBA/PCE Turbo Toggle Exclusive",
 				"Off keeps the button's original action, including FDS disk controls. On reserves it for speed changes.", NULL, "input",
 				{{ "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL }}, "disabled" },
-			{ TurboButton, "Input - NES/SNES/GBA Turbo Toggle", "NES/SNES/GBA Turbo Toggle", "Select the Port 1 RetroPad button that toggles game speed. Remap the physical button under Controls.", NULL, "input",
+			{ TurboButton, "Input - NES/SNES/GBA/PCE Turbo Toggle", "NES/SNES/GBA/PCE Turbo Toggle", "Select the Port 1 RetroPad button that toggles game speed. Remap the physical button under Controls.", NULL, "input",
 				{{ "R3", NULL }, { "L3", NULL }, { "R2", NULL }, { "L2", NULL }, { "R", NULL }, { "L", NULL },
 				 { "X", NULL }, { "Y", NULL }, { "A", NULL }, { "B", NULL }, { "Select", NULL }, { "Start", NULL },
 				 { "Up", NULL }, { "Down", NULL }, { "Left", NULL }, { "Right", NULL }, { NULL, NULL }}, "R3" },
@@ -2032,8 +2038,9 @@ void libretro_probe_inputs(const char* tag)
 			auto consoleIf = _emu->GetConsole();
 			bool snes = consoleIf->GetConsoleType() == ConsoleType::Snes;
 			bool gba = consoleIf->GetConsoleType() == ConsoleType::Gba;
-			if((gba || snes || consoleIf->GetConsoleType() == ConsoleType::Nes) && _keyManager) {
-				if(!snes && !gba) static_cast<NesConsole*>(consoleIf.get())->SetTurboAudioPlayback(_turbo.NormalSpeedAudio);
+			bool pce = consoleIf->GetConsoleType() == ConsoleType::PcEngine && consoleIf->GetRomFormat() == RomFormat::Pce;
+			if((pce || gba || snes || consoleIf->GetConsoleType() == ConsoleType::Nes) && _keyManager) {
+				if(!pce && !snes && !gba) static_cast<NesConsole*>(consoleIf.get())->SetTurboAudioPlayback(_turbo.NormalSpeedAudio);
 				bool down = _keyManager->BeginTurboFrame(_turbo.Button, _turbo.Enabled && _turbo.Exclusive);
 				unsigned oldSpeed = _turbo.Speed();
 				unsigned frames = _turbo.Advance(down, _audioSampleRate);
@@ -2045,9 +2052,12 @@ void libretro_probe_inputs(const char* tag)
 				if(gba) {
 					static_cast<GbaConsole*>(consoleIf.get())->ConfigureTurbo(_turbo.Speed(), _turboAnalysis, _turbo.NormalSpeedAudio);
 				}
+				if(pce) {
+					static_cast<PceConsole*>(consoleIf.get())->ConfigureTurbo(_turbo.Speed(), _turboAnalysis, _turbo.NormalSpeedAudio);
+				}
 				if(oldSpeed != _turbo.Speed()) {
 					_compensated = false;
-					string text = (gba ? "GBA Turbo " : snes ? "SNES Turbo " : "NES Turbo ") + std::to_string(_turbo.Speed()) + "%";
+					string text = (pce ? "PCE Turbo " : gba ? "GBA Turbo " : snes ? "SNES Turbo " : "NES Turbo ") + std::to_string(_turbo.Speed()) + "%";
 					retro_message message = { text.c_str(), 90 };
 					env_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 				}
@@ -2448,8 +2458,11 @@ void libretro_probe_inputs(const char* tag)
 				break;
 		}
 
-		if((consoleType == ConsoleType::Nes || consoleType == ConsoleType::Snes || consoleType == ConsoleType::Gba) && _turbo.Enabled) {
-			const char* label = consoleType == ConsoleType::Gba ? "GBA Turbo Toggle" : consoleType == ConsoleType::Snes ? "SNES Turbo Toggle" : "NES Turbo Toggle";
+		const bool huCard = consoleType == ConsoleType::PcEngine && _emu && _emu->GetConsole() &&
+			_emu->GetConsole()->GetRomFormat() == RomFormat::Pce;
+		if((consoleType == ConsoleType::Nes || consoleType == ConsoleType::Snes || consoleType == ConsoleType::Gba || huCard) && _turbo.Enabled) {
+			const char* label = huCard ? "PCE Turbo Toggle" : consoleType == ConsoleType::Gba ? "GBA Turbo Toggle" :
+				consoleType == ConsoleType::Snes ? "SNES Turbo Toggle" : "NES Turbo Toggle";
 			auto button = std::find_if(desc.begin(), desc.end(), [](const retro_input_descriptor& d) {
 				return d.port == 0 && d.id == _turbo.Button;
 			});

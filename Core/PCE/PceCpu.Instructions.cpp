@@ -377,6 +377,8 @@ void PceCpu::CSL()
 {
 #ifndef DUMMYCPU
 	_memoryManager->SetSpeed(true);
+#elif defined(LIBRETRO)
+	if(_turbo) _turbo->SetSpeed(true);
 #endif
 
 	//CSH/CSL take 3 cycles, last idle cycle is after the speed change takes effect
@@ -387,6 +389,8 @@ void PceCpu::CSH()
 {
 #ifndef DUMMYCPU
 	_memoryManager->SetSpeed(false);
+#elif defined(LIBRETRO)
+	if(_turbo) _turbo->SetSpeed(false);
 #endif
 
 	//CSH/CSL take 3 cycles, last idle cycle is after the speed change takes effect
@@ -795,6 +799,8 @@ void PceCpu::TMA()
 	Idle();
 #ifndef DUMMYCPU
 	_state.A = _memoryManager->GetMprValue(GetOperand());
+#elif defined(LIBRETRO)
+	if(_turbo) _state.A = _turbo->ReadMpr(GetOperand());
 #endif
 }
 
@@ -805,6 +811,8 @@ void PceCpu::TAM()
 	Idle();
 #ifndef DUMMYCPU
 	_memoryManager->SetMprValue(GetOperand(), A());
+#elif defined(LIBRETRO)
+	if(_turbo) _turbo->WriteMpr(GetOperand(), A());
 #endif
 }
 

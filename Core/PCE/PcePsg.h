@@ -14,6 +14,7 @@ struct blip_t;
 class PcePsg final : public ISerializable
 {
 private:
+	friend class PceTurboAudio;
 	static constexpr int MaxSamples = 4000;
 	static constexpr int SampleRate = 96000;
 	static constexpr int PsgFrequency = PceConstants::MasterClockRate / 6;
@@ -24,6 +25,11 @@ private:
 	PcePsgState _state = {};
 	PcePsgChannel _channels[6] = {};
 	uint64_t _lastClock = 0;
+#ifdef LIBRETRO
+	bool _muted = false;
+	uint64_t _privateClock = 0;
+	void CopyPlaybackState(PcePsg& source);
+#endif
 
 	int16_t* _soundBuffer = nullptr;
 	blip_t* _leftChannel = nullptr;

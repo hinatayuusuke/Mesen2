@@ -1,0 +1,56 @@
+#pragma once
+#ifdef LIBRETRO
+#include "PCE/Debugger/DummyPceCpu.h"
+#include "PCE/PcePsg.h"
+
+class PceConsole;
+
+// The live CPU owns all game-visible state. The playback CPU sees ROM,
+// a private copy of work RAM and only the sound-related I/O registers.
+class PceTurboAudio final
+{
+	static constexpr uint32_t Timer = 1 << 24;
+	struct Entry { uint32_t Key; uint8_t Sp; };
+	struct Event { uint32_t Clock; uint8_t Reg, Value; };
+	PceConsole& _console;
+	PceMemoryManager& _memory;
+	DummyPceCpu _cpu;
+	PcePsg _psg;
+	uint8_t _ram[0x2000] = {};
+	PceMemoryManagerState _bus = {};
+	vector<Entry> _stack;
+	vector<uint32_t> _common;
+	vector<Event> _events;
+	string _hash, _generation;
+	uint32_t _key = 0;
+	unsigned _samples = 0, _matches = 0, _index = 0, _depth = 0, _missed = 0;
+	unsigned _cycles = 0, _budget = 0, _wait = 0;
+	uint64_t _origin = 0, _start = 0, _nextIrq = 0;
+	uint8_t _reload = 0;
+	bool _verified = false, _playing = false, _invalid = false;
+	bool _analyze = false, _first = false, _tick = false, _heard = false;
+	void Discover();
+	void Verify();
+	void Execute(const PceCpuState& state);
+	void Render(uint64_t at);
+	bool TimerReady() const;
+	void Stop();
+	string Profile() const;
+public:
+	explicit PceTurboAudio(PceConsole& console);
+	~PceTurboAudio();
+	bool Playing() const { return _playing; }
+	void Begin(unsigned speed, bool analyze, bool playback);
+	void EndFrame();
+	void Call(const PceCpuState& state, uint16_t vector);
+	void Return(uint8_t sp);
+	void ObserveWrite(uint16_t addr, uint8_t value);
+
+	void Cycle() { _cycles += _bus.FastCpuSpeed ? 3 : 12; }
+	void SetSpeed(bool slow) { _bus.FastCpuSpeed = !slow; }
+	uint8_t Read(uint16_t addr, MemoryOperationType type);
+	void Write(uint16_t addr, uint8_t value);
+	uint8_t ReadMpr(uint8_t mask);
+	void WriteMpr(uint8_t mask, uint8_t value);
+};
+#endif

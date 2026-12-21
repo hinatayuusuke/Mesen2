@@ -440,6 +440,7 @@
     <ClInclude Include="PCE\PceDefaultVideoFilter.h" />
     <ClInclude Include="PCE\PceMemoryManager.h" />
     <ClInclude Include="PCE\PcePsg.h" />
+    <ClInclude Include="PCE\PceTurboAudio.h" />
     <ClInclude Include="PCE\PcePsgChannel.h" />
     <ClInclude Include="PCE\CdRom\PceScsiBus.h" />
     <ClInclude Include="PCE\PceSf2RomMapper.h" />
@@ -928,6 +929,7 @@
     <ClCompile Include="PCE\PceNtscFilter.cpp" />
     <ClCompile Include="PCE\PceVdc.cpp" />
     <ClCompile Include="PCE\PcePsg.cpp" />
+    <ClCompile Include="PCE\PceTurboAudio.cpp" />
     <ClCompile Include="PCE\PcePsgChannel.cpp" />
     <ClCompile Include="PCE\CdRom\PceScsiBus.cpp" />
     <ClCompile Include="PCE\PceSf2RomMapper.cpp" />

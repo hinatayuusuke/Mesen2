@@ -12,6 +12,7 @@
 
 class Emulator;
 class PceMemoryManager;
+class PceTurboAudio;
 
 class PceCpu final : public ISerializable
 {
@@ -33,6 +34,10 @@ private:
 	Emulator* _emu;
 	PceMemoryManager* _memoryManager;
 
+#ifdef LIBRETRO
+	friend class PceTurboAudio;
+	PceTurboAudio* _turbo = nullptr;
+#endif
 	PceCpuState _state;
 	uint16_t _operand;
 	uint16_t _operand2;

@@ -1,5 +1,8 @@
 #include "pch.h"
 #include "PceCpu.h"
+#if defined(LIBRETRO) && !defined(DUMMYCPU)
+#include "PCE/PceTurboAudio.h"
+#endif
 #include "Shared/Emulator.h"
 #include "Shared/EmuSettings.h"
 #include "PCE/PceMemoryManager.h"
@@ -108,6 +111,16 @@ void PceCpu::Exec()
 	FetchOperand();
 	(this->*_opTable[opCode])();
 
+#ifdef LIBRETRO
+#ifdef DUMMYCPU
+	if(_turbo) return; // Private execution has its own interrupt schedule.
+#else
+	if(_turbo) {
+		if(opCode == 0x20 || opCode == 0x44) _turbo->Call(_state, 0);
+		else if(opCode == 0x60 || opCode == 0x40) _turbo->Return(_state.SP);
+	}
+#endif
+#endif
 	if(_pendingIrqs || _memoryManager->HasIrqSource(PceIrqSource::TimerIrq)) {
 		ProcessIrq(false);
 	}
@@ -265,6 +278,8 @@ void PceCpu::Idle()
 #ifndef DUMMYCPU
 	ProcessCpuCycle();
 	_emu->ProcessIdleCycle<CpuType::Pce>();
+#elif defined(LIBRETRO)
+	if(_turbo) _turbo->Cycle();
 #endif
 }
 
@@ -324,6 +339,9 @@ void PceCpu::MemoryWrite(uint16_t addr, uint8_t value, MemoryOperationType opera
 {
 	ProcessCpuCycle();
 	_memoryManager->Write(addr, value, operationType);
+#ifdef LIBRETRO
+	if(_turbo) _turbo->ObserveWrite(addr, value);
+#endif
 }
 
 uint8_t PceCpu::MemoryRead(uint16_t addr, MemoryOperationType operationType)
@@ -483,6 +501,9 @@ void PceCpu::ProcessIrq(bool forBrk)
 
 	Idle();
 
+#if defined(LIBRETRO) && !defined(DUMMYCPU)
+	if(_turbo) _turbo->Call(_state, vector);
+#endif
 	if(!forBrk) {
 #ifndef DUMMYCPU
 		_emu->ProcessInterrupt<CpuType::Pce>(originalPc, _state.PC, false);

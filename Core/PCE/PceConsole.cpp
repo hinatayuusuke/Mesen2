@@ -6,6 +6,9 @@
 #include "PCE/PceDefaultVideoFilter.h"
 #include "PCE/PceNtscFilter.h"
 #include "PCE/PceCpu.h"
+#ifdef LIBRETRO
+#include "PCE/PceTurboAudio.h"
+#endif
 #include "PCE/PceVdc.h"
 #include "PCE/PceVce.h"
 #include "PCE/PceVpc.h"
@@ -71,6 +74,11 @@ LoadRomResult PceConsole::LoadRom(VirtualFile& romFile)
 		cdromUnitEnabled = true;
 	} else {
 		romFile.ReadFile(romData);
+#ifdef LIBRETRO
+		// Key the profile by the original HuCard, before header stripping
+		// and power-of-two padding for the memory mapper.
+		_turboImageHash = romFile.GetSha1Hash();
+#endif
 		crc32 = CRC32::GetCRC(romData);
 
 		if(romData.size() < 0x2000) {
@@ -193,6 +201,22 @@ bool PceConsole::IsSuperGrafxCard(uint32_t crc32)
 	return crc32 == 0xB486A8ED || crc32 == 0x1F041166 || crc32 == 0x3B13AF61 || crc32 == 0x4C2126B0 || crc32 == 0x8C4588E2;
 }
 
+#ifdef LIBRETRO
+void PceConsole::ConfigureTurbo(unsigned speed, bool analyze, bool playback)
+{
+	_internalTurbo = speed > 100;
+	if(!_turbo && (analyze || playback) && _romFormat == RomFormat::Pce && !_mapper && !IsSuperGrafx()) {
+		_turbo = std::make_unique<PceTurboAudio>(*this);
+	}
+	if(_turbo) _turbo->Begin(speed, analyze, playback);
+}
+
+bool PceConsole::UsesTurboAudio() const
+{
+	return _turbo && _turbo->Playing();
+}
+#endif
+
 void PceConsole::RunFrame()
 {
 	uint32_t frameCount = _vdc->GetFrameCount();
@@ -202,6 +226,9 @@ void PceConsole::RunFrame()
 
 	_psg->Run();
 	_psg->PlayQueuedAudio();
+#ifdef LIBRETRO
+	if(_turbo) _turbo->EndFrame();
+#endif
 }
 
 void PceConsole::ProcessEndOfFrame()
@@ -445,6 +472,9 @@ void PceConsole::GetConsoleState(BaseState& baseState, ConsoleType consoleType)
 
 void PceConsole::Serialize(Serializer& s)
 {
+#ifdef LIBRETRO
+	if(!s.IsSaving()) _turbo.reset();
+#endif
 	SV(_cpu);
 	SV(_vdc);
 	if(_vdc2) {
