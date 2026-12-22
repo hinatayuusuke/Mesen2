@@ -29,6 +29,8 @@ class PceTurboAudio final
 	vector<Event> _events;
 	string _hash, _generation;
 	uint32_t _key = 0, _timerWorker = 0;
+	unsigned _ddaDepth = 0, _ddaDelay = 0;
+	uint64_t _ddaTick = 0;
 	unsigned _samples = 0, _matches = 0, _index = 0, _depth = 0, _missed = 0;
 	unsigned _cycles = 0, _budget = 0, _wait = 0;
 	uint64_t _origin = 0, _start = 0, _nextIrq = 0;
@@ -37,10 +39,11 @@ class PceTurboAudio final
 	bool _analyze = false, _first = false, _tick = false, _heard = false;
 	void Discover();
 	void Verify();
-	void Execute(const PceCpuState& state);
+	void Execute(const PceCpuState& state, bool dda = false);
+	bool HasDdaWorker() const;
 	bool HasSampleWorker() const;
 	bool SampleBiosCall(uint16_t target);
-	void Render(uint64_t at);
+	void Render(uint64_t at, bool timed = false);
 	bool TimerReady() const;
 	void Stop();
 	string Profile() const;

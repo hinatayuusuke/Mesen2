@@ -1,4 +1,4 @@
-// Usage: pce_cd_audio game.cue syscard3.pce fresh-directory [start-frame] [voice|town|loop|mixed|field|hero|hero-cd]
+// Usage: pce_cd_audio game.cue syscard3.pce fresh-directory [start-frame] [voice|short|intro-voice|name|town|loop|mixed|field|hero|hero-cd]
 #include "audio_test_host.h"
 #include "audio_similarity.h"
 #include <array>
@@ -39,9 +39,11 @@ int main(int argc, char** argv)
 {
 	if(argc < 4 || argc > 6) return 2;
 	std::string mode = argc == 6 ? argv[5] : "";
-	bool voice = mode == "voice" || mode == "loop";
+	bool introVoice = mode == "intro-voice";
+	bool voice = mode == "voice" || mode == "short" || introVoice || mode == "loop";
 	bool town = mode == "town";
-	bool field = mode == "field";
+	bool name = mode == "name";
+	bool field = mode == "field" || name;
 	bool mixed = mode == "mixed";
 	bool hero = mode == "hero" || mode == "hero-cd";
 	if(!mode.empty() && !voice && !town && !field && !mixed && !hero) return 2;
@@ -53,8 +55,9 @@ int main(int argc, char** argv)
 	unsigned frame = argc >= 5 ? std::stoul(argv[4]) : 600;
 	for(unsigned i = 0; i < frame; ++i) {
 		unsigned buttons = i >= 100 && i < 106 ? Run : 0;
-		if((field || hero) && i >= 650 && i < 1700 && (i - 650) % 120 < 4) buttons = Run;
+		if((field || hero || introVoice) && i >= 650 && i < 1700 && (i - 650) % 120 < 4) buttons = Run;
 		if(hero && i >= 1720 && i < 7400 && (i - 1720) % 42 < 4) buttons = 1u << RETRO_DEVICE_ID_JOYPAD_B;
+		if(name && i >= 1720 && i < 2370 && (i - 1720) % 105 < 4) buttons = 1u << RETRO_DEVICE_ID_JOYPAD_A;
 		if(town) {
 			if(i == 125) buttons |= Toggle;
 			if(i > 980 && i % 90 < 4)
@@ -95,7 +98,7 @@ int main(int argc, char** argv)
 	};
 	restore();
 	// End the mixed comparison before the next scripted line even at 4x.
-	const unsigned duration = mode == "voice" ? 90 : mixed ? 150 : 300;
+	const unsigned duration = mode == "short" ? 32 : (mode == "voice" || introVoice) ? 90 : mixed ? 150 : 300;
 	const unsigned windows = mixed ? 35 : 60;
 	const std::array<unsigned,5> rates = {150,200,250,300,400};
 	std::array<std::vector<uint8_t>, rates.size()> expected;

@@ -31,7 +31,7 @@ private:
 	uint32_t _blockLength = 0, _resumeSample = 0;
 	uint16_t _blockEnd = 0;
 	uint8_t _blockRate = 0;
-	bool _repeating = false;
+	bool _repeating = false, _primeVoice = true;
 	bool _driverWrite = false, _privateClip = false;
 	uint8_t _clipRate = 0;
 	void ClearVoice();

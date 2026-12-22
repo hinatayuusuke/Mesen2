@@ -55,7 +55,8 @@ void PceTurboAudio::Stop()
 		_console._cdrom->GetAdpcm().SetDriverWrite(false);
 		_console._cdrom->GetAdpcm().ReleaseClip();
 	}
-	_depth = _missed = 0;
+	_ddaDelay = _ddaDepth = _depth = _missed = 0;
+	_ddaTick = 0;
 	_stack.clear();
 }
 
@@ -84,8 +85,8 @@ void PceTurboAudio::Begin(unsigned speed, bool analyze, bool playback)
 		if((_key & Timer) ? TimerReady() : (psg.LeftVolume || psg.RightVolume)) {
 			if(!_cd || !(_key & Timer)) SnapshotRam();
 			if(!_cd) _psg.CopyPlaybackState(*_console._psg);
-			_start = _console.GetMasterClock();
-			_nextIrq = (_cd ? _console._psg->_cdClock : _start) + timer.Scaler + timer.Counter * 3072;
+			_start = _cd ? _console._psg->_cdClock : _console.GetMasterClock();
+			_nextIrq = _start + timer.Scaler + timer.Counter * 3072;
 			_reload = timer.ReloadValue;
 			_console._psg->_muted = true;
 			_playing = true;
@@ -154,6 +155,23 @@ bool PceTurboAudio::SampleBiosCall(uint16_t target)
 	return true;
 }
 
+// Tokimeki Memorial interrupts its frame driver to stream samples on
+// channel 3. Check the BIOS callback, sample loop and frame driver in RAM
+// before excluding these interrupts from the PSG write comparison.
+bool PceTurboAudio::HasDdaWorker() const
+{
+	if(!_cd || (_key && _key != 0x7382DE) || !_console._timer->GetState().Enabled ||
+		_memory._state.Mpr[2] != 0x68 || !(_memory._workRam[0xF5] & 4) ||
+		_memory._workRam[0x204] != 0x6D || _memory._workRam[0x205] != 0x48) return false;
+	const uint8_t* irq = _memory._readBanks[0x68];
+	const uint8_t* driver = _memory._readBanks[0x73];
+	return irq[0x86D] == 0x8D && irq[0x870] == 0x0F && irq[0x871] == 0x5E &&
+		irq[0x88F] == 0xB2 && irq[0x890] == 0x5C && irq[0x89A] == 0x8D &&
+		irq[0x89B] == 6 && irq[0x89C] == 8 && irq[0x8BD] == 0x40 &&
+		driver[0x1024] == 0x85 && driver[0x1025] == 0x5C &&
+		driver[0x1029] == 0x85 && driver[0x102A] == 0x5D;
+}
+
 void PceTurboAudio::Call(const PceCpuState& state, uint16_t vector)
 {
 	if(_invalid) return;
@@ -161,7 +179,15 @@ void PceTurboAudio::Call(const PceCpuState& state, uint16_t vector)
 	uint32_t key = state.PC | (uint32_t(_memory._state.Mpr[state.PC >> 13]) << 16);
 	if(vector) key = vector == 0xFFFA ? (key | Timer) : 0;
 	_stack.push_back({key, state.SP});
-	if(!key || _depth) return;
+	if(key == (Timer | 0xE6CC) && HasDdaWorker()) {
+		_ddaDepth = (unsigned)_stack.size();
+		if(_playing) {
+			_console._psg->_cdDriverWrite = true;
+			_console._psg->_cdTimer = this;
+		}
+		return;
+	}
+	if(!key || _depth || _ddaDepth) return;
 	if(key == 0x72600C && HasSampleWorker()) {
 		_depth = (unsigned)_stack.size();
 		_console._cdrom->GetAdpcm().SetDriverWrite(true);
@@ -190,10 +216,26 @@ void PceTurboAudio::Call(const PceCpuState& state, uint16_t vector)
 		_reload = _console._timer->GetState().ReloadValue;
 		_index = 0;
 		Execute(state);
-	} else if(_playing && !(_key & Timer) && _first && !_tick) {
-		_tick = true;
-		Execute(state);
-		Render(_start + (_console.GetMasterClock() - _origin));
+	} else if(_playing && !(_key & Timer)) {
+		if(HasDdaWorker()) {
+			// Choose the last game callback at or before each music tick.
+			// Waiting for the next frontend frame at 1.5x or 2.5x would
+			// let the old drum play past the next note on alternate ticks.
+			_tick = true;
+			if(!_ddaTick) _ddaTick = _start + (_console.GetMasterClock() - _origin);
+			if(_ddaDelay < 100) {
+				RunTimer(_ddaTick);
+				Execute(state);
+				Render(_ddaTick, true);
+				_ddaTick += uint64_t(PceConstants::MasterClockRate / _console.GetFps() + 0.5);
+				_ddaDelay += _console.CdSpeed();
+			}
+			_ddaDelay -= 100;
+		} else if(_first && !_tick) {
+			_tick = true;
+			Execute(state);
+			Render(_start + (_console.GetMasterClock() - _origin));
+		}
 	}
 }
 
@@ -201,6 +243,10 @@ void PceTurboAudio::Return(uint8_t sp)
 {
 	// Unwind tail calls as well as ordinary RTS and RTI.
 	while(!_stack.empty() && uint8_t(sp - _stack.back().Sp - 1) < 128) {
+		if(_stack.size() == _ddaDepth) {
+			_ddaDepth = 0;
+			_console._psg->_cdDriverWrite = _playing && _depth;
+		}
 		if(_stack.size() == _depth) {
 			_depth = 0;
 			if(_cd) {
@@ -248,7 +294,7 @@ uint8_t* PceTurboAudio::OverlayByte(uint8_t bank, uint16_t offset)
 
 void PceTurboAudio::ObserveWrite(uint16_t addr, uint8_t value)
 {
-	if(_invalid) return;
+	if(_invalid || _ddaDepth) return;
 	uint8_t bank = _memory._state.Mpr[addr >> 13];
 	addr &= 0x1FFF;
 	if(bank != 0xFF) {
@@ -285,19 +331,20 @@ void PceTurboAudio::ObserveWrite(uint16_t addr, uint8_t value)
 	}
 }
 
-void PceTurboAudio::Execute(const PceCpuState& state)
+void PceTurboAudio::Execute(const PceCpuState& state, bool dda)
 {
 	_bus = _memory._state;
 	_cpu.GetState() = state;
 	_events.clear();
 	_cycles = 0;
 	bool sampleWorker = HasSampleWorker();
+	uint8_t returnOp = (dda || (_key & Timer)) ? 0x40 : 0x60;
 	// Enforce cycle and instruction limits even on corrupt profiles.
 	while(_budget && _cycles < PceConstants::ClockPerScanline * 263 && !_invalid) {
 		_budget--;
 		uint16_t pc = _cpu.GetState().PC;
 		uint8_t op = Read(pc, MemoryOperationType::ExecOpCode);
-		if(_cpu.GetState().SP == state.SP && op == ((_key & Timer) ? 0x40 : 0x60)) return;
+		if(_cpu.GetState().SP == state.SP && op == returnOp) return;
 		// Both callbacks can stop or query samples. Handle only the
 		// supported BIOS calls, without touching the live CD controller.
 		if(sampleWorker && op == 0x20) {
@@ -378,7 +425,7 @@ void PceTurboAudio::WriteMpr(uint8_t mask, uint8_t value)
 	for(unsigned i = 0; i < 8; i++) if(mask & (1 << i)) _bus.Mpr[i] = value;
 }
 
-void PceTurboAudio::Render(uint64_t at)
+void PceTurboAudio::Render(uint64_t at, bool timed)
 {
 	if(_invalid) return;
 	// The CD output PSG clocks the mixer for CD-DA and ADPCM too.
@@ -387,7 +434,7 @@ void PceTurboAudio::Render(uint64_t at)
 		auto& output = _console._psg->_cdOutput;
 		if(!output) return;
 		for(auto event : _events) {
-			if(_key & Timer) output->_privateClock = std::max(output->_privateClock, at + event.Clock);
+			if(timed) output->_privateClock = std::max(output->_privateClock, at + event.Clock);
 			output->Write(event.Reg, event.Value);
 		}
 		return;
@@ -414,11 +461,18 @@ void PceTurboAudio::RunTimer(uint64_t end)
 		uint64_t at = _nextIrq;
 		_nextIrq += (_reload + 1) * 3072;
 		PceCpuState irq = {};
-		irq.PC = uint16_t(_key);
+		// For the companion IRQ, enter just after the real timer ACK.
+		// Its private CPU advances the sample cursor independently.
+		bool dda = !(_key & Timer);
+		if(dda && !HasDdaWorker()) {
+			_invalid = true;
+			return;
+		}
+		irq.PC = dda ? 0x4870 : uint16_t(_key);
 		irq.SP = 0xFC;
 		irq.PS = PceCpuFlags::Interrupt;
-		Execute(irq);
-		Render(at);
+		Execute(irq, dda);
+		Render(at, true);
 	}
 }
 

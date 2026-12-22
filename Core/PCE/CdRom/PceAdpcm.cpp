@@ -37,6 +37,7 @@ void PceAdpcm::ClearVoice()
 	_blockEndClock = _blockLength = _resumeSample = 0;
 	_repeating = false;
 	_voice.clear();
+	_primeVoice = true;
 	_samplesToPlay.clear();
 	_resampler = HermiteResampler();
 }
@@ -463,17 +464,36 @@ void PceAdpcm::MixAudio(int16_t* out, uint32_t sampleCount, uint32_t sampleRate)
 	_resampler.SetVolume(_emu->GetSettings()->GetPcEngineConfig().AdpcmVolume / 100.0 * volume);
 	_resampler.SetSampleRates(freq, sampleRate);
 #ifdef LIBRETRO
+	// A frame boundary can produce a zero- or one-sample mixer call.
+	// If pending output fills it, the resampler won't consume new input.
+	// Keep any freshly decoded samples for the next call.
+	if(!sampleCount) return;
+	uint32_t pending = _resampler.GetPendingCount();
+	if(pending >= sampleCount) {
+		_resampler.Resample<true>(nullptr, 0, out, sampleCount, false);
+		return;
+	}
 	if(!_voice.empty() && sampleRate) {
 		// Leave a few resampled frames in reserve so short mixer callbacks
 		// don't insert duplicate samples at fractional rates.
-		uint32_t pending = _resampler.GetPendingCount();
-		size_t count = pending < sampleCount ?
-			std::min(_voice.size(), size_t(std::ceil((sampleCount - pending + 4) * freq / sampleRate))) : 0;
+		size_t count = std::min(_voice.size(), size_t(std::ceil((sampleCount - pending + 4) * freq / sampleRate)));
 		for(size_t i = 0; i < count; i++) {
 			_samplesToPlay.push_back(_voice.front());
 			_samplesToPlay.push_back(_voice.front());
 			_voice.pop_front();
 		}
+	}
+	if(_primeVoice && !_samplesToPlay.empty() && !_privateClip && sampleRate) {
+		// A line may start partway through the first mixer buffer. Leave
+		// its leading silence in place and keep the same four-sample
+		// reserve at 1x as during accelerated playback.
+		uint32_t available = uint32_t((_samplesToPlay.size() / 2) * double(sampleRate) / freq);
+		if(available <= 4 && fill) return;
+		if(available > 4 && available - 4 < sampleCount) {
+			out += (sampleCount - (available - 4)) * 2;
+			sampleCount = available - 4;
+		}
+		_primeVoice = false;
 	}
 #endif
 	_resampler.Resample<true>(_samplesToPlay.data(), (uint32_t)_samplesToPlay.size() / 2, out, sampleCount, fill);
