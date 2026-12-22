@@ -18,6 +18,7 @@ PceTurboAudio::PceTurboAudio(PceConsole& console) :
 	_cd = console.GetRomFormat() == RomFormat::PceCdRom;
 	if(_cd) {
 		_overlay.resize(0x20 * 0x2000);
+		_profiles = std::make_unique<PceCdAudioProfiles>(console._turboImageHash);
 		return;
 	}
 	_hash = console._turboImageHash;
@@ -60,10 +61,52 @@ void PceTurboAudio::Stop()
 	_stack.clear();
 }
 
+void PceTurboAudio::ResetDriver()
+{
+	Stop();
+	_verified = _checking = _heard = false;
+	_key = _samples = _matches = _absent = 0;
+	_driver = {};
+	_common.clear();
+}
+
+uint32_t PceTurboAudio::Companion(uint32_t key) const
+{
+	if(key == 0x7382DE && HasDdaWorker()) return 0x68486D;
+	if(key == 0x726003 && HasSampleWorker()) return 0x72600C;
+	return 0;
+}
+
+void PceTurboAudio::CheckSaved(uint32_t key)
+{
+	// Wait for the real call: the game may have different banks mapped
+	// between frames. Never dispatch an address supplied by the archive.
+	auto* saved = _profiles->Find(key, Companion(key), _memory._state.Mpr, _memory._readBanks);
+	if(!saved) return;
+	_driver = *saved;
+	_key = key;
+	_checking = true;
+	_samples = _matches = _absent = 0;
+	_common.clear();
+	_heard = false;
+}
+
+void PceTurboAudio::InvalidateCode()
+{
+	_invalid = true;
+	_console._psg->_cdDriverWrite = false;
+	_console._psg->_cdTimer = nullptr;
+	_console._cdrom->GetAdpcm().SetDriverWrite(false);
+	_console._cdrom->GetAdpcm().ReleaseClip();
+}
+
 void PceTurboAudio::Begin(unsigned speed, bool analyze, bool playback)
 {
+	if(_cd && (_checking || _verified) && !_driver.Digest.empty() &&
+		_driver.Fingerprint(_memory._readBanks) != _driver.Digest) ResetDriver();
 	_analyze = analyze && !_verified;
-	if(!_analyze && !_verified) {
+	if(!_analyze && !_verified && !_checking) {
+		_driver = {};
 		_key = _samples = _matches = 0;
 		_common.clear();
 		_heard = false;
@@ -93,8 +136,9 @@ void PceTurboAudio::Begin(unsigned speed, bool analyze, bool playback)
 		}
 	}
 	_origin = _console.GetMasterClock();
-	_console._cpu->_turbo = (_analyze || _playing) ? this : nullptr;
-	if(!_analyze && !_playing) Stop();
+	bool monitor = _cd && (_verified || _checking || !_profiles->Empty());
+	_console._cpu->_turbo = (_analyze || _playing || monitor) ? this : nullptr;
+	if(!_console._cpu->_turbo) Stop();
 }
 
 // Intersect the call paths of all PSG writes over several frames.
@@ -124,7 +168,7 @@ void PceTurboAudio::Discover()
 // overlay; a matching RAM address alone must never enable this path.
 bool PceTurboAudio::HasSampleWorker() const
 {
-	if(!_cd || !_playing || _key != 0x726003 ||
+	if(!_cd ||
 		_memory._state.Mpr[4] != 0x73 || _memory._state.Mpr[7] != 0) return false;
 	const uint8_t* code = _memory._readBanks[0x72];
 	return code[3] == 0x4C && code[4] == 0xF6 && code[5] == 0x63 &&
@@ -188,7 +232,15 @@ void PceTurboAudio::Call(const PceCpuState& state, uint16_t vector)
 		return;
 	}
 	if(!key || _depth || _ddaDepth) return;
-	if(key == 0x72600C && HasSampleWorker()) {
+	if(_cd && !_key && !_skipCache && !_profiles->Empty()) CheckSaved(key);
+	if(_cd && _key == key) {
+		_seen = true;
+		if((_verified || _checking) && (_driver.Worker != Companion(key) || !_driver.Mapped(_memory._state.Mpr))) {
+			InvalidateCode();
+			return;
+		}
+	}
+	if(key == 0x72600C && _playing && _key == 0x726003 && HasSampleWorker()) {
 		_depth = (unsigned)_stack.size();
 		_console._cdrom->GetAdpcm().SetDriverWrite(true);
 		if(_first && _tick) Execute(state);
@@ -211,7 +263,11 @@ void PceTurboAudio::Call(const PceCpuState& state, uint16_t vector)
 		}
 		_console._psg->_cdDriverWrite = true;
 	}
-	if(_analyze) {
+	if(_analyze || _checking) {
+		if(_cd && !_checking) {
+			_driver.Key = key;
+			_driver.Worker = Companion(key);
+		}
 		SnapshotRam();
 		_reload = _console._timer->GetState().ReloadValue;
 		_index = 0;
@@ -253,7 +309,7 @@ void PceTurboAudio::Return(uint8_t sp)
 				_console._psg->_cdDriverWrite = false;
 				_console._cdrom->GetAdpcm().SetDriverWrite(false);
 			}
-			if(_analyze) Verify();
+			if(_analyze || _checking) Verify();
 		}
 		_stack.pop_back();
 	}
@@ -262,11 +318,25 @@ void PceTurboAudio::Return(uint8_t sp)
 void PceTurboAudio::Verify()
 {
 	if(_invalid || _index != _events.size()) { _invalid = true; return; }
-	if(_events.empty() || ++_matches < 12) return;
+	// Even a matching fingerprint needs one live, non-empty PSG
+	// comparison. This also protects BIOS entries shared by many overlays.
+	if(_events.empty() || (!_checking && ++_matches < 12)) return;
 	_verified = true;
 	_analyze = false;
-	// Disc programs can replace code in place. Verify again after a reload.
-	if(_cd) return;
+	if(_cd) {
+		if(!_checking) {
+			if(_driver.Worker == 0x68486D) {
+				for(unsigned p = 0x860; p < 0x8C0; p += 16) _driver.Trace(0x68, p);
+			} else if(_driver.Worker == 0x72600C) {
+				_driver.Trace(0x72, 0x120F);
+				_driver.Trace(0x72, 0x1273);
+			}
+			_driver.Digest = _driver.Fingerprint(_memory._readBanks);
+			_profiles->Add(_driver);
+		}
+		_checking = _skipCache = false;
+		return;
+	}
 	NesTurboAudioSaveOptions options;
 	options.ExpectedHash = &_generation;
 	if(NesTurboAudioStorage(_hash).Save(Profile(), {}, options).empty()) {
@@ -294,9 +364,14 @@ uint8_t* PceTurboAudio::OverlayByte(uint8_t bank, uint16_t offset)
 
 void PceTurboAudio::ObserveWrite(uint16_t addr, uint8_t value)
 {
-	if(_invalid || _ddaDepth) return;
+	if(_invalid) return;
 	uint8_t bank = _memory._state.Mpr[addr >> 13];
 	addr &= 0x1FFF;
+	if(_cd && (_verified || _checking) && _memory._writeBanks[bank] && _driver.Covers(bank, addr)) {
+		InvalidateCode();
+		return;
+	}
+	if(_ddaDepth) return;
 	if(bank != 0xFF) {
 		// All game commands, including repeated writes of the same song
 		// number, reach the private driver. Its own cursors stay private.
@@ -320,7 +395,7 @@ void PceTurboAudio::ObserveWrite(uint16_t addr, uint8_t value)
 		// Learn only a direct call into work RAM on the verified PSG path.
 		_timerWorker = _stack[_depth].Key;
 	}
-	if(_analyze) {
+	if(_analyze || _checking) {
 		if(!_key) Discover();
 		else if(_depth) {
 			if(_index >= _events.size() || _events[_index].Reg != reg || _events[_index].Value != value) _invalid = true;
@@ -334,15 +409,22 @@ void PceTurboAudio::ObserveWrite(uint16_t addr, uint8_t value)
 void PceTurboAudio::Execute(const PceCpuState& state, bool dda)
 {
 	_bus = _memory._state;
+	_remapped = 0;
 	_cpu.GetState() = state;
 	_events.clear();
 	_cycles = 0;
-	bool sampleWorker = HasSampleWorker();
+	bool sampleWorker = _playing && _key == 0x726003 && HasSampleWorker();
 	uint8_t returnOp = (dda || (_key & Timer)) ? 0x40 : 0x60;
 	// Enforce cycle and instruction limits even on corrupt profiles.
 	while(_budget && _cycles < PceConstants::ClockPerScanline * 263 && !_invalid) {
 		_budget--;
 		uint16_t pc = _cpu.GetState().PC;
+		if(_cd && _analyze && !_checking) {
+			// A bank selected inside the routine is not an entry condition.
+			uint8_t bank = _bus.Mpr[pc >> 13];
+			if(!(_remapped & (1 << (pc >> 13)))) _driver.Bind(pc, bank);
+			_driver.Trace(bank, pc);
+		}
 		uint8_t op = Read(pc, MemoryOperationType::ExecOpCode);
 		if(_cpu.GetState().SP == state.SP && op == returnOp) return;
 		// Both callbacks can stop or query samples. Handle only the
@@ -421,6 +503,7 @@ uint8_t PceTurboAudio::ReadMpr(uint8_t mask)
 
 void PceTurboAudio::WriteMpr(uint8_t mask, uint8_t value)
 {
+	_remapped |= mask;
 	if(mask) _bus.MprReadBuffer = value;
 	for(unsigned i = 0; i < 8; i++) if(mask & (1 << i)) _bus.Mpr[i] = value;
 }
@@ -478,6 +561,11 @@ void PceTurboAudio::RunTimer(uint64_t end)
 
 void PceTurboAudio::EndFrame()
 {
+	if(_cd && _key) {
+		if(_seen) _absent = 0;
+		else if(++_absent > 4) _invalid = true;
+	}
+	_seen = false;
 	if(_analyze && _heard && !_key) {
 		_heard = false;
 		if(_common.empty()) _samples = 0;
@@ -505,15 +593,10 @@ void PceTurboAudio::EndFrame()
 	}
 	_first = false;
 	if(_invalid || _missed > 3) {
-		Stop();
-		_heard = false;
-		if(_cd) {
-			_verified = false;
-		}
-		if(!_verified) {
-			_key = _matches = _samples = 0;
-			_common.clear();
-		}
+		if(_cd && _checking && _analyze) _skipCache = true;
+		else _skipCache = false;
+		if(_cd || !_verified) ResetDriver();
+		else Stop();
 		_wait = 15;
 		_console._cpu->_turbo = nullptr;
 	}

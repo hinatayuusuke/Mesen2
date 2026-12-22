@@ -204,7 +204,8 @@ all: libretro
 Core/Shared/Emulator.o Libretro/libretro.o Core/GBA/GbaConsole.o Core/GBA/GbaTurboAudio.o: Core/GBA/GbaConsole.h Core/GBA/GbaTurboAudio.h Core/GBA/APU/GbaApu.h
 Core/GBA/GbaTurboAudio.o: Core/GBA/GbaTurboAudioCustom.inc
 Core/Shared/Emulator.o Libretro/libretro.o $(filter Core/PCE/%.o,$(COREOBJ)): Core/PCE/PceConsole.h Core/PCE/PceCpu.h Core/PCE/PcePsg.h
-Core/PCE/PceCpu.o Core/PCE/PceConsole.o Core/PCE/Debugger/DummyPceCpu.o Core/PCE/PceTurboAudio.o: Core/PCE/PceTurboAudio.h
+Core/PCE/PceCpu.o Core/PCE/PceConsole.o Core/PCE/Debugger/DummyPceCpu.o Core/PCE/PceTurboAudio.o Core/PCE/PcePsg.o: Core/PCE/PceTurboAudio.h Core/PCE/PceCdAudioProfiles.h
+Core/PCE/PceCdAudioProfiles.o: Core/PCE/PceCdAudioProfiles.h
 $(filter Core/PCE/%.o,$(COREOBJ)): Core/PCE/CdRom/PceCdRom.h Core/PCE/CdRom/PceCdAudioPlayer.h Core/PCE/CdRom/PceAdpcm.h
 Core/PCE/Debugger/DummyPceCpu.o: Core/PCE/PceCpu.cpp Core/PCE/PceCpu.Instructions.cpp
 Core/GBA/Debugger/DummyGbaCpu.o: Core/GBA/GbaCpu.h Core/GBA/GbaCpu.cpp

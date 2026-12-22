@@ -2,6 +2,7 @@
 #ifdef LIBRETRO
 #include "PCE/Debugger/DummyPceCpu.h"
 #include "PCE/PcePsg.h"
+#include "PCE/PceCdAudioProfiles.h"
 
 class PceConsole;
 
@@ -20,6 +21,15 @@ class PceTurboAudio final
 	// CD overlays may keep their driver, score and cursors in writable
 	// banks. Never reuse a cached HuCard address for these programs.
 	bool _cd = false;
+	unique_ptr<PceCdAudioProfiles> _profiles;
+	PceCdAudioProfiles::Driver _driver;
+	bool _checking = false, _skipCache = false, _seen = false;
+	unsigned _absent = 0;
+	uint8_t _remapped = 0;
+	uint32_t Companion(uint32_t key) const;
+	void ResetDriver();
+	void CheckSaved(uint32_t key);
+	void InvalidateCode();
 	vector<uint8_t> _overlay;
 	void SnapshotRam();
 	uint8_t* OverlayByte(uint8_t bank, uint16_t offset);

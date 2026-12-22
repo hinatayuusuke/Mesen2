@@ -90,6 +90,7 @@ LoadRomResult PceConsole::LoadRom(VirtualFile& romFile)
 
 #ifdef LIBRETRO
 		AlignCdBootTracks(disc);
+		_turboImageHash = PceCdAudioProfiles::DiscId(disc);
 #endif
 		if(!LoadFirmware(disc, romData)) {
 			return LoadRomResult::Failure;
@@ -265,7 +266,8 @@ void PceConsole::ConfigureTurbo(unsigned speed, bool analyze, bool playback)
 		_cdSpeed = playback ? speed : 0;
 		_psg->SetCdSpeed(playback ? speed : 100);
 		_cdrom->GetAudioPlayer().SetOutputSpeed(_cdSpeed);
-		if(!_turbo && analyze && !IsSuperGrafx()) _turbo = std::make_unique<PceTurboAudio>(*this);
+		if(!analyze && !playback) _turbo.reset();
+		if(!_turbo && (analyze || playback) && !IsSuperGrafx()) _turbo = std::make_unique<PceTurboAudio>(*this);
 		if(_turbo) _turbo->Begin(speed, analyze, playback && speed > 100);
 		return;
 	}
