@@ -8,6 +8,7 @@
 .vs/*
 .vscode/*
 tools/*
+.serena/*
 
 # Build results
 

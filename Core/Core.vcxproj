@@ -936,6 +936,7 @@
     <ClCompile Include="PCE\PceTimer.cpp" />
     <ClCompile Include="PCE\PceVce.cpp" />
     <ClCompile Include="PCE\PceVpc.cpp" />
+    <ClCompile Include="PCE\PceCdAudioProfiles.cpp" />
     <ClCompile Include="Shared\BaseControlManager.cpp" />
     <ClCompile Include="NES\NesDefaultVideoFilter.cpp" />
     <ClCompile Include="NES\BaseMapper.cpp" />
