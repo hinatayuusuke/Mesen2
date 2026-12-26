@@ -8,6 +8,7 @@
 class PceCdAudioProfiles
 {
 public:
+	static constexpr uint32_t Xanadu = 0x87C140, Oedo = 0x85859E;
 	struct Driver
 	{
 		uint32_t Key = 0, Worker = 0;
@@ -20,6 +21,7 @@ public:
 		void Bind(uint16_t pc, uint8_t bank);
 		bool Mapped(const uint8_t* mpr) const;
 		void Trace(uint8_t bank, uint16_t address);
+		bool MutableOperand(uint8_t bank, uint16_t address) const;
 		bool Covers(uint8_t bank, uint16_t address) const;
 		string Fingerprint(uint8_t* const* banks) const;
 	};

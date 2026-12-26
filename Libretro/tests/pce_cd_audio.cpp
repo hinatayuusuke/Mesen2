@@ -1,4 +1,4 @@
-// Usage: pce_cd_audio game.cue syscard3.pce fresh-directory [start-frame] [voice|short|intro-voice|name|town|loop|mixed|field|hero|hero-cd]
+// Usage: pce_cd_audio game.cue syscard3.pce fresh-directory [start-frame] [voice|short|intro-voice|name|town|loop|mixed|field|hero|hero-cd|xanadu|oedo]
 #include "audio_test_host.h"
 #include "audio_similarity.h"
 #include <array>
@@ -35,6 +35,18 @@ static double voiceMatch(const std::vector<int16_t>& normal, const std::vector<i
 	return double(identical) / (frames - 2);
 }
 
+static bool cachedPlayback(unsigned cmd, void* data)
+{
+	if(cmd == RETRO_ENVIRONMENT_GET_VARIABLE) {
+		auto variable = static_cast<retro_variable*>(data);
+		if(!std::strcmp(variable->key, "mesen2_turbo_auto_analysis")) {
+			variable->value = "disabled";
+			return true;
+		}
+	}
+	return environment(cmd, data);
+}
+
 int main(int argc, char** argv)
 {
 	if(argc < 4 || argc > 6) return 2;
@@ -43,7 +55,9 @@ int main(int argc, char** argv)
 	bool voice = mode == "voice" || mode == "short" || introVoice || mode == "loop";
 	bool town = mode == "town";
 	bool name = mode == "name";
-	bool field = mode == "field" || name;
+	bool oedo = mode == "oedo";
+	bool cached = mode == "xanadu" || oedo;
+	bool field = mode == "field" || name || cached;
 	bool mixed = mode == "mixed";
 	bool hero = mode == "hero" || mode == "hero-cd";
 	if(!mode.empty() && !voice && !town && !field && !mixed && !hero) return 2;
@@ -58,6 +72,7 @@ int main(int argc, char** argv)
 		if((field || hero || introVoice) && i >= 650 && i < 1700 && (i - 650) % 120 < 4) buttons = Run;
 		if(hero && i >= 1720 && i < 7400 && (i - 1720) % 42 < 4) buttons = 1u << RETRO_DEVICE_ID_JOYPAD_B;
 		if(name && i >= 1720 && i < 2370 && (i - 1720) % 105 < 4) buttons = 1u << RETRO_DEVICE_ID_JOYPAD_A;
+		if(oedo && i >= 1720 && i < 2900 && (i - 1720) % 65 < 4) buttons = 1u << RETRO_DEVICE_ID_JOYPAD_A;
 		if(town) {
 			if(i == 125) buttons |= Toggle;
 			if(i > 980 && i % 90 < 4)
@@ -113,6 +128,20 @@ int main(int argc, char** argv)
 	}
 	retro_unload_game();
 
+	// A moving score pointer must not create a new profile per note.
+	// Run all accelerated comparisons with discovery disabled.
+	fs::path archive;
+	fs::file_time_type modified{};
+	if(cached) {
+		for(auto& entry : fs::directory_iterator(root / "TurboAudio")) {
+			if(entry.path().extension() != ".zip") continue;
+			if(!archive.empty()) throw std::runtime_error("Multiple disc archives");
+			archive = entry.path();
+		}
+		if(archive.empty()) throw std::runtime_error("Missing driver profile");
+		modified = fs::last_write_time(archive);
+		retro_set_environment(cachedPlayback);
+	}
 	bool passed = true;
 	std::puts(voice ? "speed_percent,sample_frames,left_pcm_match,right_pcm_match,state_equal,active" :
 		"speed_percent,sample_frames,left_similarity,right_similarity,state_equal,active");
@@ -144,5 +173,6 @@ int main(int argc, char** argv)
 		retro_unload_game();
 	}
 	retro_deinit();
+	if(cached && fs::last_write_time(archive) != modified) throw std::runtime_error("Read-only archive changed");
 	return passed ? 0 : 1;
 }

@@ -66,6 +66,15 @@ void PceCdAudioProfiles::Driver::Trace(uint8_t bank, uint16_t address)
 	if(Blocks.size() <= MaxBlocks) Blocks.insert(Block(bank, address));
 }
 
+// Both players patch score pointers. Xanadu II also patches the pan
+// mask and two ADC operands. Keep all opcodes and surrounding bytes.
+bool PceCdAudioProfiles::Driver::MutableOperand(uint8_t bank, uint16_t address) const
+{
+	if(Worker == Oedo) return bank == 0x85 && (address == 0x617 || address == 0x618);
+	return Worker == Xanadu && bank == 0x87 &&
+		(address == 0x141 || address == 0x142 || address == 0x61F || address == 0x710 || address == 0x721);
+}
+
 bool PceCdAudioProfiles::Driver::Covers(uint8_t bank, uint16_t address) const
 {
 	return Blocks.count(Block(bank, address)) != 0;
@@ -79,7 +88,13 @@ string PceCdAudioProfiles::Driver::Fingerprint(uint8_t* const* banks) const
 	for(uint32_t block : Blocks) {
 		uint32_t bank = block / (0x2000 / BlockSize);
 		if(!CodeBank(bank) || !banks[bank]) return {};
-		code.append(reinterpret_cast<const char*>(banks[bank] + (block * BlockSize & 0x1FFF)), BlockSize);
+		uint16_t offset = block * BlockSize & 0x1FFF;
+		code.append(reinterpret_cast<const char*>(banks[bank] + offset), BlockSize);
+		if((Worker == Xanadu && bank == 0x87) || (Worker == Oedo && bank == 0x85)) {
+			for(unsigned i = 0; i < BlockSize; ++i) {
+				if(MutableOperand(bank, offset + i)) code[code.size() - BlockSize + i] = 0;
+			}
+		}
 	}
 	SHA1 hash;
 	hash.update(code);
@@ -122,7 +137,8 @@ bool PceCdAudioProfiles::Parse(const string& profile)
 			d.Digest.size() != 40 || d.Digest.find_first_not_of("0123456789ABCDEF") != string::npos) return false;
 		if(uint8_t(d.Mapping >> ((uint16_t(d.Key) >> 13) * 8)) != uint8_t(d.Key >> 16) + 1 ||
 			(d.Worker && !(d.Key == 0x7382DE && d.Worker == 0x68486D) &&
-			 !(d.Key == 0x726003 && d.Worker == 0x72600C))) return false;
+			 !(d.Key == 0x726003 && d.Worker == 0x72600C) &&
+			 !(d.Key == 0x100E6CC && (d.Worker == Xanadu || d.Worker == Oedo)))) return false;
 		for(size_t j = 0; j < blocks; ++j) {
 			uint32_t block;
 			if(!(in >> block) || !CodeBank(block / (0x2000 / BlockSize))) return false;

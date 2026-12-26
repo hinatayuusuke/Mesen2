@@ -72,6 +72,25 @@ void PceTurboAudio::ResetDriver()
 
 uint32_t PceTurboAudio::Companion(uint32_t key) const
 {
+	if(key == (Timer | 0xE6CC)) {
+		const auto* score = _memory._readBanks[0x87];
+		if(score[0x140] == 0xB9 && score[0x143] == 0xC8 && score[0x146] == 0xEE &&
+			score[0x60B] == 0x8D && score[0x60C] == 0x1F && score[0x60D] == 0xC6 &&
+			score[0x61E] == 0x09 && score[0x708] == 0x8D && score[0x709] == 0x10 && score[0x70A] == 0xC7 &&
+			score[0x70F] == 0x69 && score[0x71A] == 0x8D && score[0x71B] == 0x21 &&
+			score[0x71C] == 0xC7 && score[0x720] == 0x69) return PceCdAudioProfiles::Xanadu;
+		// OEDO 808 dispatches percussion from the timer via a RAM
+		// wrapper that tail-calls AD_PLAY. Check both sides of the call.
+		const auto* drums = _memory._readBanks[0x85];
+		const auto* wrapper = _memory._readBanks[0x80];
+		if(drums[0x2BD] == 0x20 && drums[0x2BE] == 0x42 && drums[0x2BF] == 0xE0 &&
+			drums[0x616] == 0xAD && drums[0x61A] == 0x20 && drums[0x61B] == 0x45 &&
+			drums[0x61C] == 0xE0 && drums[0x59E] == 0xAD && drums[0x5DE] == 0x20 && drums[0x5DF] == 0x91 &&
+			drums[0x5E0] == 0x40 && drums[0x5E1] == 0x60 && wrapper[0x91] == 0x4C &&
+			wrapper[0x92] == 0x16 && wrapper[0x93] == 0x48 && wrapper[0x816] == 0x64 &&
+			wrapper[0x817] == 0xFE && wrapper[0x81C] == 0x4C && wrapper[0x81D] == 0x3C &&
+			wrapper[0x81E] == 0xE0) return PceCdAudioProfiles::Oedo;
+	}
 	if(key == 0x7382DE && HasDdaWorker()) return 0x68486D;
 	if(key == 0x726003 && HasSampleWorker()) return 0x72600C;
 	return 0;
@@ -183,17 +202,17 @@ bool PceTurboAudio::SampleBiosCall(uint16_t target)
 	switch(target) {
 		case 0xE03C: // AD_PLAY
 			if(_ram[0xFE] || _ram[0xFF] > 15) return false;
-			samples.PlayClip(_ram[0xFA] | (_ram[0xFB] << 8), _ram[0xF8] | (_ram[0xF9] << 8), _ram[0xFF]);
+			if(_playing) samples.PlayClip(_ram[0xFA] | (_ram[0xFB] << 8), _ram[0xF8] | (_ram[0xF9] << 8), _ram[0xFF]);
 			break;
 		case 0xE042: // AD_STOP
-			samples.PlayClip(0, 0, 0);
+			if(_playing) samples.PlayClip(0, 0, 0);
 			break;
 		case 0xE045: // AD_STAT
 			cpu.X = 0;
 			break;
 		default: return false;
 	}
-	cpu.A = target == 0xE045 && samples.ClipPlaying() ? 8 : 0;
+	cpu.A = target == 0xE045 && _playing && samples.ClipPlaying() ? 8 : 0;
 	cpu.PS = (cpu.PS & ~0x82) | (cpu.A ? 0 : 2);
 	cpu.PC += 3;
 	return true;
@@ -262,6 +281,7 @@ void PceTurboAudio::Call(const PceCpuState& state, uint16_t vector)
 			_console._psg->_cdTimer = this;
 		}
 		_console._psg->_cdDriverWrite = true;
+		if(_driver.Worker == PceCdAudioProfiles::Oedo) _console._cdrom->GetAdpcm().SetDriverWrite(true);
 	}
 	if(_analyze || _checking) {
 		if(_cd && !_checking) {
@@ -330,6 +350,14 @@ void PceTurboAudio::Verify()
 			} else if(_driver.Worker == 0x72600C) {
 				_driver.Trace(0x72, 0x120F);
 				_driver.Trace(0x72, 0x1273);
+			} else if(_driver.Worker == PceCdAudioProfiles::Oedo) {
+				_driver.Trace(0x85, 0x2BD);
+				_driver.Trace(0x85, 0x616);
+				_driver.Trace(0x80, 0x91);
+				_driver.Trace(0x80, 0x816);
+				for(unsigned p = 0x590; p <= 0x5E0; p += 16) _driver.Trace(0x85, p);
+			} else if(_driver.Worker == PceCdAudioProfiles::Xanadu) {
+				for(unsigned p : {0x140, 0x600, 0x610, 0x700, 0x710, 0x720}) _driver.Trace(0x87, p);
 			}
 			_driver.Digest = _driver.Fingerprint(_memory._readBanks);
 			_profiles->Add(_driver);
@@ -367,7 +395,8 @@ void PceTurboAudio::ObserveWrite(uint16_t addr, uint8_t value)
 	if(_invalid) return;
 	uint8_t bank = _memory._state.Mpr[addr >> 13];
 	addr &= 0x1FFF;
-	if(_cd && (_verified || _checking) && _memory._writeBanks[bank] && _driver.Covers(bank, addr)) {
+	if(_cd && (_verified || _checking) && _memory._writeBanks[bank] &&
+		_driver.Covers(bank, addr) && !_driver.MutableOperand(bank, addr)) {
 		InvalidateCode();
 		return;
 	}
@@ -427,8 +456,19 @@ void PceTurboAudio::Execute(const PceCpuState& state, bool dda)
 		}
 		uint8_t op = Read(pc, MemoryOperationType::ExecOpCode);
 		if(_cpu.GetState().SP == state.SP && op == returnOp) return;
-		// Both callbacks can stop or query samples. Handle only the
-		// supported BIOS calls, without touching the live CD controller.
+		// Execute only recognized sample calls on the output side. During
+		// verification these calls have no effect on either audio queue.
+		if(op == 0x20 && _driver.Worker == PceCdAudioProfiles::Oedo && _bus.Mpr[4] == 0x85 &&
+			_bus.Mpr[7] == 0 && (pc == 0x82BD || pc == 0x85DE || pc == 0x861A)) {
+			uint16_t target = Read(pc + 1, MemoryOperationType::Read) | (Read(pc + 2, MemoryOperationType::Read) << 8);
+			if(pc == 0x85DE) {
+				if(target != 0x4091 || _bus.Mpr[2] != 0x80) break;
+				_ram[0xFE] = 0; // The wrapper clears the repeat flag.
+				target = 0xE03C;
+			} else if(target != (pc == 0x82BD ? 0xE042 : 0xE045)) break;
+			if(!SampleBiosCall(target)) break;
+			continue;
+		}
 		if(sampleWorker && op == 0x20) {
 			uint16_t target = Read(pc + 1, MemoryOperationType::Read) | (Read(pc + 2, MemoryOperationType::Read) << 8);
 			if(target >= 0xE000) {
