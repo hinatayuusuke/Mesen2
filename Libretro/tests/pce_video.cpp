@@ -4,7 +4,15 @@
 #include <cmath>
 #include <fstream>
 
-static bool legacy, square, fixed, dirty, manual, aspectVisible, displayVisible, cropVisible, registered;
+static bool legacy, square, fixed, dirty, manual, aspectVisible, displayVisible, registered;
+static retro_core_options_update_display_callback_t updateDisplay;
+static const char* edges[] = { "mesen_overscan_left", "mesen_overscan_right", "mesen_overscan_up", "mesen_overscan_down" };
+static bool cropVisible[4];
+
+static void checkMenu()
+{
+	for(bool visible : cropVisible) assert(visible == legacy);
+}
 static retro_game_geometry geometry;
 static unsigned notifications, videos;
 static std::vector<uint32_t> image;
@@ -12,6 +20,9 @@ static std::vector<uint32_t> image;
 static bool options(unsigned cmd, void* data)
 {
 	switch(cmd) {
+		case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK:
+			updateDisplay = static_cast<retro_core_options_update_display_callback*>(data)->callback;
+			return true;
 		case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2:
 			for(auto d = static_cast<retro_core_options_v2*>(data)->definitions; d->key; ++d) {
 				if(!strcmp(d->key, "mesen_pce_display")) {
@@ -25,7 +36,9 @@ static bool options(unsigned cmd, void* data)
 			auto d = static_cast<retro_core_option_display*>(data);
 			if(!strcmp(d->key, "mesen_pce_display")) displayVisible = d->visible;
 			if(!strcmp(d->key, "mesen_aspect_ratio")) aspectVisible = d->visible;
-			if(!strcmp(d->key, "mesen_overscan_left")) cropVisible = d->visible;
+			for(unsigned i = 0; i < 4; ++i) {
+				if(!strcmp(d->key, edges[i])) cropVisible[i] = d->visible;
+			}
 			return true;
 		}
 		case RETRO_ENVIRONMENT_GET_VARIABLE: {
@@ -83,7 +96,8 @@ static void load(const fs::path& root, unsigned mode)
 	rom[8191] = 0xe0;
 	std::ofstream(path, std::ios::binary).write(reinterpret_cast<char*>(rom.data()), rom.size());
 	start(path.string(), root, "200");
-	assert(registered && displayVisible && aspectVisible && cropVisible == legacy);
+	assert(registered && displayVisible && aspectVisible && updateDisplay);
+	checkMenu();
 	retro_system_av_info info = {};
 	retro_get_system_av_info(&info);
 	geometry = info.geometry;
@@ -95,7 +109,7 @@ static void check(unsigned w, unsigned h)
 {
 	assert(geometry.base_width == w && geometry.base_height == h);
 	assert(std::abs(geometry.aspect_ratio - (square ? float(w) / h : 4.0f / 3)) < 1e-6f);
-	assert(cropVisible == legacy);
+	checkMenu();
 }
 
 int main(int argc, char** argv)
@@ -165,6 +179,15 @@ int main(int argc, char** argv)
 	check(276, 238);
 	retro_run();
 	check(276, 238);
+	// Switch twice while paused, before the next variable poll.
+	for(bool selection : {false, true}) {
+		legacy = selection;
+		bool changed = updateDisplay();
+		assert(changed);
+		checkMenu();
+		changed = updateDisplay();
+		assert(!changed);
+	}
 	legacy = false;
 	dirty = true;
 	retro_run();

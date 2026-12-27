@@ -232,6 +232,8 @@ static VideoConfig _lastVideoConfig = {};
 static OverscanDimensions _lastOverscan = {};
 static bool _pixelPerfect = false;
 static bool _pceLegacy = false;
+// The options menu can change while emulation is paused.
+static bool _pceOverscanVisible = false;
 static FrameInfo _pceOutput = {};
 
 // Small audio device implementation that forwards audio from the core's
@@ -500,7 +502,7 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 				return format == RomFormat::Pce || format == RomFormat::PceCdRom;
 			}
 			if(matches(MesenOverscanLeft) || matches(MesenOverscanRight) || matches(MesenOverscanTop) || matches(MesenOverscanBottom)) {
-				return _pceLegacy;
+				return _pceOverscanVisible;
 			}
 			return matches(MesenAudioSampleRate) || matches(MesenControllerTurboSpeed) ||
 				matches(MesenAspectRatio) || matches(MesenPceDisplay) || matches(MesenPceConsoleType) || matches(MesenPceCdRomType) ||
@@ -685,6 +687,28 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 		// Now that the emulator instance has been released, clear the settings
 		// pointer stored in the global KeyManager to avoid dangling references.
 		KeyManager::SetSettings(nullptr);
+	}
+
+	static bool PceLegacySelected()
+	{
+		retro_variable var = { MesenPceDisplay, nullptr };
+		return env_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && !std::strcmp(var.value, "legacy");
+	}
+
+	static bool UpdatePceOverscanVisibility(bool visible)
+	{
+		if(_pceOverscanVisible == visible) return false;
+		_pceOverscanVisible = visible;
+		for(const char* key : { MesenOverscanLeft, MesenOverscanRight, MesenOverscanTop, MesenOverscanBottom }) {
+			retro_core_option_display display = { key, visible };
+			env_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &display);
+		}
+		return true;
+	}
+
+	static bool RETRO_CALLCONV OnOptionDisplayUpdate()
+	{
+		return GetCurrentConsoleType() == ConsoleType::PcEngine && UpdatePceOverscanVisibility(PceLegacySelected());
 	}
 
 	RETRO_API void retro_set_environment(retro_environment_t env)
@@ -1025,6 +1049,8 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 		};
 
 		env_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2, &core_opt_info);
+		retro_core_options_update_display_callback displayCallback = { OnOptionDisplayUpdate };
+		env_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK, &displayCallback);
 		UpdateCoreOptionDisplay();
 
 		static constexpr struct retro_controller_description pads1[] = {
@@ -1683,10 +1709,8 @@ void libretro_probe_inputs(const char* tag)
 		// Options are read before LoadRom, when the console type is not yet known.
 		nesCfg.NtscOverscan = overscanDimensions;
 		nesCfg.PalOverscan = overscanDimensions;
-		const bool legacy = readVariable(MesenPceDisplay, var) && !std::strcmp(var.value, "legacy");
-		const bool displayChanged = _pceLegacy != legacy;
-		_pceLegacy = legacy;
-		pceCfg.Overscan = legacy ? overscanDimensions :
+		_pceLegacy = PceLegacySelected();
+		pceCfg.Overscan = _pceLegacy ? overscanDimensions :
 			OverscanDimensions{ PceConstants::RowOverscanSize, PceConstants::RowOverscanSize, 1, 1 };
 		switch(_emu->GetConsoleType()) {
 			case ConsoleType::Nes:
@@ -1713,7 +1737,8 @@ void libretro_probe_inputs(const char* tag)
 			_geometryDirty = true;
 		}
 		if(GetCurrentConsoleType() == ConsoleType::PcEngine) {
-			if(displayChanged) UpdateCoreOptionDisplay();
+			// Also support frontends without the menu callback.
+			UpdatePceOverscanVisibility(_pceLegacy);
 			if(_pixelPerfect != pixelPerfect) _geometryDirty = true;
 		}
 		_pixelPerfect = pixelPerfect;
@@ -2950,6 +2975,7 @@ void libretro_probe_inputs(const char* tag)
 			update_core_controllers();
 			
 			update_input_descriptors();
+			_pceOverscanVisible = _pceLegacy;
 			UpdateCoreOptionDisplay();
 
 			// Compute a safe save state size to report to the frontend
