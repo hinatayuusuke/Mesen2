@@ -1,4 +1,4 @@
-// Usage: pce_cd_audio game.cue syscard3.pce fresh-directory [start-frame] [voice|short|intro-voice|name|town|loop|mixed|field|hero|hero-cd|xanadu|oedo]
+// Usage: pce_cd_audio game.cue syscard3.pce fresh-directory [start-frame] [voice|short|intro-voice|name|town|loop|mixed|field|hero|hero-cd|xanadu|oedo|cosmic|cosmic2|linda|stream]
 #include "audio_test_host.h"
 #include "audio_similarity.h"
 #include <array>
@@ -52,15 +52,23 @@ int main(int argc, char** argv)
 	if(argc < 4 || argc > 6) return 2;
 	std::string mode = argc == 6 ? argv[5] : "";
 	bool introVoice = mode == "intro-voice";
-	bool voice = mode == "voice" || mode == "short" || introVoice || mode == "loop";
+	bool stream = mode == "stream";
+	bool voice = stream || mode == "voice" || mode == "short" || introVoice || mode == "loop";
 	bool town = mode == "town";
 	bool name = mode == "name";
 	bool oedo = mode == "oedo";
-	bool cached = mode == "xanadu" || oedo;
+	bool cosmic = mode == "cosmic";
+	bool cosmic2 = mode == "cosmic2";
+	bool cached = mode == "xanadu" || oedo || cosmic || cosmic2 || mode == "linda";
 	bool field = mode == "field" || name || cached;
 	bool mixed = mode == "mixed";
 	bool hero = mode == "hero" || mode == "hero-cd";
 	if(!mode.empty() && !voice && !town && !field && !mixed && !hero) return 2;
+	unsigned confirmUntil = 0;
+	if(cosmic) confirmUntil = 4200;
+	if(oedo) confirmUntil = 2900;
+	if(cosmic2) confirmUntil = 2300;
+	if(mode == "linda") confirmUntil = 1724;
 	auto root = fs::absolute(argv[3]);
 	auto rom = fs::absolute(argv[1]).string();
 	initHost(root);
@@ -72,7 +80,7 @@ int main(int argc, char** argv)
 		if((field || hero || introVoice) && i >= 650 && i < 1700 && (i - 650) % 120 < 4) buttons = Run;
 		if(hero && i >= 1720 && i < 7400 && (i - 1720) % 42 < 4) buttons = 1u << RETRO_DEVICE_ID_JOYPAD_B;
 		if(name && i >= 1720 && i < 2370 && (i - 1720) % 105 < 4) buttons = 1u << RETRO_DEVICE_ID_JOYPAD_A;
-		if(oedo && i >= 1720 && i < 2900 && (i - 1720) % 65 < 4) buttons = 1u << RETRO_DEVICE_ID_JOYPAD_A;
+		if(i >= 1720 && i < confirmUntil && (i - 1720) % 65 < 4) buttons = 1u << RETRO_DEVICE_ID_JOYPAD_A;
 		if(town) {
 			if(i == 125) buttons |= Toggle;
 			if(i > 980 && i % 90 < 4)
@@ -113,7 +121,8 @@ int main(int argc, char** argv)
 	};
 	restore();
 	// End the mixed comparison before the next scripted line even at 4x.
-	const unsigned duration = mode == "short" ? 32 : (mode == "voice" || introVoice) ? 90 : mixed ? 150 : 300;
+	// Exercise multiple ADPCM DMA refills before the scene changes at 4x.
+	const unsigned duration = stream ? 600 : mode == "short" ? 32 : (mode == "voice" || introVoice) ? 90 : mixed ? 150 : 300;
 	const unsigned windows = mixed ? 35 : 60;
 	const std::array<unsigned,5> rates = {150,200,250,300,400};
 	std::array<std::vector<uint8_t>, rates.size()> expected;

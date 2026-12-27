@@ -9,6 +9,7 @@ class PceCdAudioProfiles
 {
 public:
 	static constexpr uint32_t Xanadu = 0x87C140, Oedo = 0x85859E;
+	static constexpr uint32_t CosmicFrame = 0x87C093, CosmicTimer = 0x87C113, CosmicMixer = 0x87C938;
 	struct Driver
 	{
 		uint32_t Key = 0, Worker = 0;

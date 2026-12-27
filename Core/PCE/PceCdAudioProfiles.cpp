@@ -137,6 +137,7 @@ bool PceCdAudioProfiles::Parse(const string& profile)
 			d.Digest.size() != 40 || d.Digest.find_first_not_of("0123456789ABCDEF") != string::npos) return false;
 		if(uint8_t(d.Mapping >> ((uint16_t(d.Key) >> 13) * 8)) != uint8_t(d.Key >> 16) + 1 ||
 			(d.Worker && !(d.Key == 0x7382DE && d.Worker == 0x68486D) &&
+			 !(d.Key == CosmicFrame && d.Worker == CosmicTimer) &&
 			 !(d.Key == 0x726003 && d.Worker == 0x72600C) &&
 			 !(d.Key == 0x100E6CC && (d.Worker == Xanadu || d.Worker == Oedo)))) return false;
 		for(size_t j = 0; j < blocks; ++j) {

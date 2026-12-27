@@ -72,6 +72,18 @@ void PceTurboAudio::ResetDriver()
 
 uint32_t PceTurboAudio::Companion(uint32_t key) const
 {
+	// Cosmic Fantasy updates envelopes at vblank and advances the
+	// score on the timer. Both paths end in the same PSG mixer.
+	if(key == PceCdAudioProfiles::CosmicFrame && _cd) {
+		const auto* code = _memory._readBanks[0x87];
+		if(code && code[0x93] == 0xAD && code[0x94] == 2 && code[0x95] == 0x30 &&
+			code[0x107] == 0x20 && code[0x108] == 0x38 && code[0x109] == 0xC9 &&
+			code[0x113] == 0xAD && code[0x114] == 1 && code[0x115] == 0x30 &&
+			code[0x162] == 0x20 && code[0x163] == 0x38 && code[0x164] == 0xC9 &&
+			code[0x168] == 0x8D && code[0x169] == 0 && code[0x16A] == 0x0C &&
+			code[0x938] == 0xA9 && code[0x940] == 0x20 && code[0x941] == 0x84 && code[0x942] == 0xC9)
+			return PceCdAudioProfiles::CosmicTimer;
+	}
 	if(key == (Timer | 0xE6CC)) {
 		const auto* score = _memory._readBanks[0x87];
 		if(score[0x140] == 0xB9 && score[0x143] == 0xC8 && score[0x146] == 0xEE &&
@@ -100,6 +112,8 @@ void PceTurboAudio::CheckSaved(uint32_t key)
 {
 	// Wait for the real call: the game may have different banks mapped
 	// between frames. Never dispatch an address supplied by the archive.
+	// Ignore older profiles that only replay the shared mixer.
+	if(key == PceCdAudioProfiles::CosmicMixer && Companion(PceCdAudioProfiles::CosmicFrame)) return;
 	auto* saved = _profiles->Find(key, Companion(key), _memory._state.Mpr, _memory._readBanks);
 	if(!saved) return;
 	_driver = *saved;
@@ -145,7 +159,7 @@ void PceTurboAudio::Begin(unsigned speed, bool analyze, bool playback)
 		auto& timer = _console._timer->GetState();
 		auto& psg = _console._psg->GetState();
 		if((_key & Timer) ? TimerReady() : (psg.LeftVolume || psg.RightVolume)) {
-			if(!_cd || !(_key & Timer)) SnapshotRam();
+			if(!_cd || (!(_key & Timer) && _driver.Worker != PceCdAudioProfiles::CosmicTimer)) SnapshotRam();
 			if(!_cd) _psg.CopyPlaybackState(*_console._psg);
 			_start = _cd ? _console._psg->_cdClock : _console.GetMasterClock();
 			_nextIrq = _start + timer.Scaler + timer.Counter * 3072;
@@ -252,6 +266,11 @@ void PceTurboAudio::Call(const PceCpuState& state, uint16_t vector)
 	}
 	if(!key || _depth || _ddaDepth) return;
 	if(_cd && !_key && !_skipCache && !_profiles->Empty()) CheckSaved(key);
+	// Verify both callers against the same private RAM and suppress
+	// their live PSG writes together during accelerated playback.
+	const bool cosmicTimer = key == PceCdAudioProfiles::CosmicTimer &&
+		_key == PceCdAudioProfiles::CosmicFrame && Companion(_key) == PceCdAudioProfiles::CosmicTimer;
+	if(cosmicTimer) key = _key;
 	if(_cd && _key == key) {
 		_seen = true;
 		if((_verified || _checking) && (_driver.Worker != Companion(key) || !_driver.Mapped(_memory._state.Mpr))) {
@@ -293,7 +312,19 @@ void PceTurboAudio::Call(const PceCpuState& state, uint16_t vector)
 		_index = 0;
 		Execute(state);
 	} else if(_playing && !(_key & Timer)) {
-		if(HasDdaWorker()) {
+		if(_driver.Worker == PceCdAudioProfiles::CosmicTimer) {
+			// The frame can start inside a previous callback with its busy
+			// flag still set. Snapshot at the first complete driver entry.
+			if(!_console._psg->_cdTimer) SnapshotRam();
+			_console._psg->_cdTimer = this;
+			if(!cosmicTimer && _first && !_tick) {
+				_tick = true;
+				uint64_t at = _start + (_console.GetMasterClock() - _origin);
+				RunTimer(at);
+				Execute(state);
+				Render(at, true);
+			}
+		} else if(HasDdaWorker()) {
 			// Choose the last game callback at or before each music tick.
 			// Waiting for the next frontend frame at 1.5x or 2.5x would
 			// let the old drum play past the next note on alternate ticks.
@@ -340,6 +371,8 @@ void PceTurboAudio::Verify()
 	if(_invalid || _index != _events.size()) { _invalid = true; return; }
 	// Even a matching fingerprint needs one live, non-empty PSG
 	// comparison. This also protects BIOS entries shared by many overlays.
+	if(_driver.Worker == PceCdAudioProfiles::CosmicTimer &&
+		(!_driver.Covers(0x87, 0x93) || !_driver.Covers(0x87, 0x113))) return;
 	if(_events.empty() || (!_checking && ++_matches < 12)) return;
 	_verified = true;
 	_analyze = false;
@@ -527,7 +560,9 @@ void PceTurboAudio::Write(uint16_t addr, uint8_t value)
 	else if(auto* dest = OverlayByte(bank, addr)) *dest = value;
 	else if(bank == 0xFF && addr >= 0x800 && addr < 0xC00 && _events.size() < 2048) {
 		_events.push_back({_cycles, uint8_t(addr & 15), value});
-	} else if(bank == 0xFF && (_key & Timer) && addr == 0x0C00) {
+	} else if(bank == 0xFF && _driver.Worker == PceCdAudioProfiles::CosmicTimer && addr == 0x0C01 && value == 1) {
+		// The timer is already enabled. Do not touch the live device.
+	} else if(bank == 0xFF && ((_key & Timer) || _driver.Worker == PceCdAudioProfiles::CosmicTimer) && addr == 0x0C00) {
 		_reload = value & 127;
 	} else if(bank != 0xFF || !(_key & Timer) || addr != 0x1403) _invalid = true;
 }
@@ -586,12 +621,17 @@ void PceTurboAudio::RunTimer(uint64_t end)
 		PceCpuState irq = {};
 		// For the companion IRQ, enter just after the real timer ACK.
 		// Its private CPU advances the sample cursor independently.
-		bool dda = !(_key & Timer);
+		const bool cosmic = _driver.Worker == PceCdAudioProfiles::CosmicTimer;
+		bool dda = !(_key & Timer) && !cosmic;
+		if(cosmic && (_memory._state.Mpr[6] != 0x87 || !_console._timer->GetState().Enabled)) {
+			_invalid = true;
+			return;
+		}
 		if(dda && !HasDdaWorker()) {
 			_invalid = true;
 			return;
 		}
-		irq.PC = dda ? 0x4870 : uint16_t(_key);
+		irq.PC = cosmic ? uint16_t(PceCdAudioProfiles::CosmicTimer) : dda ? 0x4870 : uint16_t(_key);
 		irq.SP = 0xFC;
 		irq.PS = PceCpuFlags::Interrupt;
 		Execute(irq, dda);
@@ -611,6 +651,9 @@ void PceTurboAudio::EndFrame()
 		if(_common.empty()) _samples = 0;
 		else if(++_samples >= 8) {
 			_key = _common.back();
+			if(_key == PceCdAudioProfiles::CosmicMixer && Companion(PceCdAudioProfiles::CosmicFrame)) {
+				_key = PceCdAudioProfiles::CosmicFrame;
+			}
 			_common.clear();
 			_samples = 0;
 		}

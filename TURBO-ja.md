@@ -53,13 +53,17 @@ g++ -std=c++17 -O2 -ILibretro Libretro/tests/pce_video.cpp -L. -l:mesen2_turbo_l
 2. `.cue` と参照先の全ファイルを同じフォルダに置き、`.cue` を開きます。分割ZIPは事前に展開してください。複数BINと単一IMGの両方を検証しました。起動画面でRUN（RetroPadのStart）を押します。
 3. **Normal Speed Audio** をOnにしてR3で切り替えます。初めて遊ぶときは **Audio Auto Analysis** もOnにしてください。CD-DAと通常のADPCM再生には解析不要です。
 
-ゲーム側のCD位置、シーク、割り込み、ADPCMのDMAはゲーム速度で進みます。CD-DAは出力専用の位置から等速で読み、等速に戻したときもその位置を引き継ぎます。ADPCMは復号した音を最大131,072サンプル分保持し、音声の開始・停止・リセットに追従します。44.1 kHzでのCDと内蔵音源のミックスにも音量とフェードを反映します。
+ゲーム側のCD位置、シーク、割り込み、ADPCMのDMAはゲーム速度で進みます。CD-DAは出力専用の位置から等速で読み、等速に戻したときもその位置を引き継ぎます。ADPCMは復号した音を保持し、音声の開始・停止・リセットに追従します。44.1 kHzでのCDと内蔵音源のミックスにも音量とフェードを反映します。
 
 ADPCMの同じ区間を終了直後に繰り返す場合は、未再生の音声を残して等速でつなぎます。別の台詞やRAMの再転送は繰り返しの対象から外します。『ドラゴンスレイヤー英雄伝説』は演奏ルーチンと打楽器の処理をRAM上で識別し、PSGに合わせてADPCMの打楽器も等速で鳴らします。
 
 『ときめきメモリアル』では、PSGの演奏処理に割り込んでDDAで打楽器を鳴らします。RAM上の演奏ルーチンと割り込み処理を照合し、出力用のCPUで打楽器も等速で再生します。
 
 『風の伝説ザナドゥII』と『CYBER CITY OEDO 808』は、演奏中にプログラム内の楽譜の読み取り位置などを書き換えます。演奏処理の特徴が一致した場合に限り、前者は5バイト、後者は2バイトをコードの照合から除外します。命令自体は引き続き照合します。『OEDO 808』ではタイマー割り込みから呼ばれるADPCMの打楽器もPSGと同じテンポで再生します。
+
+『リンダキューブ』Rev 2 の冒頭では約44秒間、再生中にADPCMのデータが補充されます。連続再生用のバッファは必要に応じて最大1,048,576サンプル（モノラル16ビットで2 MiB）まで増えます。同じ区間の繰り返しには従来の131,072サンプルの上限を使います。連続再生で上限を超えると古い音声から破棄します。
+
+『コズミック・ファンタジー 冒険少年ユウ』の名前入力画面では、映像の垂直帰線期間とタイマー割り込みの両方から同じPSG処理が呼ばれます。両方の呼び出し元を照合し、それぞれの周期で再生します。旧版で共通部分だけを記録した場合は **Audio Auto Analysis** をOnにして名前入力画面まで進めてください。既存のZIPを削除する必要はありません。
 
 ### CD版の解析ZIP
 
@@ -121,24 +125,29 @@ PSGの音程は **Normal Speed Audio** で維持します。テンポの補正�
 | 銀河お嬢様伝説ユナ2 永遠のプリンセス | タイトルのCD-DA | 1150 | 省略 |
 | サークI・II | オープニングのCD-DA | 890 | 省略 |
 | 悪魔城ドラキュラX 血の輪廻 | オープニングのCD-DA | 1270 | 省略 |
+| コズミック・ファンタジー 冒険少年ユウ | 冒頭のCD-DA | 1140 | 省略 |
+| コズミック・ファンタジー 冒険少年ユウ | 名前入力画面のPSG | 4930 | cosmic |
+| コズミック・ファンタジー2 冒険少年バン | 新規ゲーム開始後のCD-DA | 2570 | cosmic2 |
+| リンダキューブ Rev 2 | 冒頭の連続ADPCM | 1190 | stream |
+| リンダキューブ Rev 2 | シナリオ選択画面のCD-DAとPSG | 1850 | linda |
 
 ```sh
 g++ -std=c++17 -O2 -ILibretro Libretro/tests/pce_cd_audio.cpp -L. -l:mesen2_turbo_libretro.so -Wl,-rpath,'$ORIGIN' -o pce_cd_audio
 ./pce_cd_audio "/path/to/Ys I & II (Japan).cue" /path/to/syscard3.pce "$(mktemp -d)/ys" 600
 ```
 
-同じステートを復元し、等速で20フレーム（town・field・name・xanadu・oedoは100、hero・hero-cdはメニュー操作を含め360）進めてから、等速と1.5・2・2.5・3・4倍速の音声を比較します。全区間で出力数、同じゲーム内フレーム数でのステート一致、トグルと再ロード後の発音も確認します。
+同じステートを復元し、等速で20フレーム（town・field・name・xanadu・oedo・cosmic・cosmic2・lindaは100、hero・hero-cdはメニュー操作を含め360）進めてから、等速と1.5・2・2.5・3・4倍速の音声を比較します。全区間で出力数、同じゲーム内フレーム数でのステート一致、トグルと再ロード後の発音も確認します。
 
 - 通常の比較は300出力フレームで左右のスペクトル類似度が各0.98以上を基準にします。
-- shortは32、voiceとintro-voiceは90、loopは300出力フレームで、前後1サンプル以内のPCM一致率を左右とも0.999以上とします。
-- field・name・xanadu・oedo・hero・hero-cd・mixedはPSGの位相や打楽器の発音時刻の差を含むため、左右のスペクトル類似度を各0.95以上とします。mixedは4倍速でも次の台詞が始まらない150出力フレーム（有音の比較窓35個以上）に限定します。
-- xanaduとoedoは等速で解析ZIPを作成した後、自動解析をOffにしてコアを読み直します。各倍率で保存済みの解析結果を使えることと、ZIPの更新日時が変わらないことを確認します。
+- shortは32、voiceとintro-voiceは90、loopは300、streamは600出力フレームで、前後1サンプル以内のPCM一致率を左右とも0.999以上とします。
+- field・name・xanadu・oedo・cosmic・cosmic2・linda・hero・hero-cd・mixedはPSGの位相や打楽器の発音時刻の差を含むため、左右のスペクトル類似度を各0.95以上とします。mixedは4倍速でも次の台詞が始まらない150出力フレーム（有音の比較窓35個以上）に限定します。
+- xanadu・oedo・cosmic・cosmic2・lindaは等速で解析ZIPを作成した後、自動解析をOffにしてコアを読み直します。各倍率で保存済みの解析結果を使えることと、ZIPの更新日時が変わらないことを確認します。
 - heroとhero-cdは同じ室内での設定変更を含む試験です。設定変更直後に再生中の曲がCDに切り替わることは前提にしていません。CD-DA単独の確認にはオープニングを使用します。
 
 『ときめきメモリアル』の名前入力画面で、解析だけの保存、解析Offでの再利用、同一アドレスのコード変更、追記と再選択を検証できます。変更するのはテスト中に作るメモリ上のステートだけです。
 
 ```sh
-g++ -std=c++17 -O2 -I. -ILibretro Libretro/tests/pce_cd_profiles.cpp -L. -l:mesen2_turbo_libretro.so -Wl,-rpath,'$ORIGIN' -o pce_cd_profiles
+g++ -std=c++17 -O2 -I. -ILibretro Libretro/tests/pce_cd_profiles.cpp Utilities/miniz.o -L. -l:mesen2_turbo_libretro.so -Wl,-rpath,'$ORIGIN' -o pce_cd_profiles
 ./pce_cd_profiles "/path/to/Tokimeki Memorial.cue" /path/to/syscard3.pce "$(mktemp -d)/profiles"
 ```
 

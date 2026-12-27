@@ -435,9 +435,12 @@ void PceAdpcm::PlaySample()
 			}
 			_resumeSample = 0;
 		}
-		// Only buffer decoded mono samples. DMA, RAM and end/half IRQs
-		// continue to follow game time. Bound streaming to one ADPCM RAM.
-		if(_voice.size() >= 0x20000) _voice.pop_front();
+		// Streaming titles refill ADPCM RAM during playback. At 4x the
+		// 44-second, 16 kHz Linda³ intro queues ~530k samples. Allow up
+		// to 2 MiB of mono PCM on demand, keeping the tighter loop limit
+		// above. DMA, RAM and end/half IRQs still follow game time.
+		constexpr size_t maxStreamSamples = 1u << 20;
+		if(_voice.size() >= maxStreamSamples) _voice.pop_front();
 		_voice.push_back(out);
 		return;
 	}
