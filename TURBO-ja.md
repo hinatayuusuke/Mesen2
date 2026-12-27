@@ -16,7 +16,8 @@
 | System | NES/SNES/GBA/PCE Turbo Speed | 1、1.5、2、2.5、3、4倍。初期値は2倍です。 |
 | Audio | Audio Auto Analysis | 自動解析・追加解析と保存を行います。初期値はOnです。Offでは既存の解析ファイルを更新しません。 |
 | Audio | Normal Speed Audio | 倍速時に内蔵設定や保存済みの解析結果を使って音声を等速に保ちます。初期値はOnです。Offでは音声もゲームと一緒に速くなります。 |
-| Video | Aspect Ratio | NES・FDS・SNES用。Auto（初期値）は従来の比率を維持します。Pixel Perfectは元のドットを正方形で表示します。 |
+| Video | Aspect Ratio | NES・FDS・SNES・PCエンジン用。Auto（初期値）は従来の比率を維持します。Pixel Perfectは元のドットを正方形で表示します。 |
+| Video | PCE Display | Standard（初期値）は余白を自動で除去します。Legacyは従来の表示と手動のOverscan設定を使います。 |
 | Input | NES/SNES/GBA/PCE Turbo Toggle | ポート1のRetroPadの16ボタンから1つ選びます。初期値はR3です。 |
 | Input | NES/SNES/GBA/PCE Turbo Toggle Exclusive | 初期値はOffで、トグルと元の操作を兼用します。Onにすると従来どおりトグル専用になります。 |
 
@@ -29,6 +30,22 @@
 物理ボタンの変更は「クイックメニュー → コントロール → ポート1のコントロール」で行います。兼用時は元の操作名が残り、例えばAを選ぶと押すたびにA入力と倍速切り替えが同時に行われます。FDSのディスク操作などと重なる場合は、R3を使うか **NES/SNES/GBA/PCE Turbo Toggle Exclusive** をOnにしてください。専用時の操作名は機種に応じて **NES Turbo Toggle**、**SNES Turbo Toggle**、**GBA Turbo Toggle**、**PCE Turbo Toggle** のいずれかです。
 
 RetroArch標準の早送りを同時に使うと、コアへの呼び出し自体が速くなります。音声等速の確認時は標準の早送り、先読み、巻き戻しをオフにしてください。
+
+## PCエンジンの画面表示
+
+HuカードとCD-ROM²で共通です。コアオプションの **Video → PCE Display** と **Aspect Ratio** は起動時から反映され、プレイ中にも切り替えられます。
+
+- **Standard** は通常の292×242から左右各18ドット、上下各1ラインを除去して256×240で出力します。320・512ドットの画面はそれぞれ320×240・512×240に切り替わります。7 MHzモードでは表示開始位置と表示幅を参照し、320ドットより広い画面は最大341ドットまで残します。
+- **Legacy** は従来の余白を含めて出力します。四辺の **Overscan** が表示され、以前の手動設定が有効になります。すべて **None** で通常は292×242です。Standardでは手動設定を重ねて適用しません。
+- **Auto** は4:3、**Pixel Perfect** は出力ドットを正方形にした比率です。通常の256×240なら16:15、512×240なら32:15です。RetroArch側を **Core Provided** に設定してください。
+- 通常の240ライン出力では、高さ1440ピクセルの表示領域に縦6倍で収まります。**Force Fixed Resolution** をOnにするとStandardは1024×960、Legacyは手動調整前で1168×968になります。複数の解像度が1画面に混在するときも、コアは原則としてこの固定サイズを使用します。
+
+Linuxでの映像テストはテスト用Huカードを生成します。コアのビルド後に以下を実行します。
+
+```sh
+g++ -std=c++17 -O2 -ILibretro Libretro/tests/pce_video.cpp -L. -l:mesen2_turbo_libretro.so -Wl,-rpath,'$ORIGIN' -o pce_video
+./pce_video "$(mktemp -d)/video"
+```
 
 ## PCエンジン CD-ROM²・SUPER CD-ROM²
 

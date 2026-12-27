@@ -32,6 +32,7 @@
 #include "../Core/Gameboy/Gameboy.h"
 #include "../Core/GBA/GbaConsole.h"
 #include "../Core/PCE/PceConsole.h"
+#include "../Core/PCE/PceVdc.h"
 #include "../Core/SMS/SmsConsole.h"
 #include "../Core/WS/WsConsole.h"
 #include "../Core/Shared/Video/VideoDecoder.h"
@@ -230,6 +231,8 @@ static bool _geometryDirty = false;
 static VideoConfig _lastVideoConfig = {};
 static OverscanDimensions _lastOverscan = {};
 static bool _pixelPerfect = false;
+static bool _pceLegacy = false;
+static FrameInfo _pceOutput = {};
 
 // Small audio device implementation that forwards audio from the core's
 // SoundMixer to libretro's audio callback (_audioSampleBatch).
@@ -357,6 +360,7 @@ static constexpr const char* MesenPceDisableBackground = "mesen_pce_disable_back
 static constexpr const char* MesenPceDisableBackgroundVdc2 = "mesen_pce_disable_background_vdc2";
 static constexpr const char* MesenPceRemoveSpriteLimit = "mesen_pce_remove_sprite_limit";
 static constexpr const char* MesenPceDisableFrameSkipping = "mesen_pce_disable_frame_skipping";
+static constexpr const char* MesenPceDisplay = "mesen_pce_display";
 static constexpr const char* MesenPceForceFixedResolution = "mesen_pce_force_fixed_resolution";
 static constexpr const char* MesenPceUseHuc6280Audio = "mesen_pce_use_huc6280_audio";
 static constexpr const char* MesenSmsUseSgPalette = "mesen_sms_use_sg_palette";
@@ -495,9 +499,11 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 				RomFormat format = _emu->GetConsole()->GetRomFormat();
 				return format == RomFormat::Pce || format == RomFormat::PceCdRom;
 			}
-			return matches(MesenAudioSampleRate) || matches(MesenControllerTurboSpeed) || matches(MesenOverscanLeft) ||
-				matches(MesenOverscanRight) || matches(MesenOverscanTop) || matches(MesenOverscanBottom) ||
-				matches(MesenPceConsoleType) || matches(MesenPceCdRomType) ||
+			if(matches(MesenOverscanLeft) || matches(MesenOverscanRight) || matches(MesenOverscanTop) || matches(MesenOverscanBottom)) {
+				return _pceLegacy;
+			}
+			return matches(MesenAudioSampleRate) || matches(MesenControllerTurboSpeed) ||
+				matches(MesenAspectRatio) || matches(MesenPceDisplay) || matches(MesenPceConsoleType) || matches(MesenPceCdRomType) ||
 				matches(MesenPceDisableSprites) || matches(MesenPceDisableSpritesVdc2) || matches(MesenPceDisableBackground) ||
 				matches(MesenPceDisableBackgroundVdc2) || matches(MesenPceRemoveSpriteLimit) ||
 				matches(MesenPceDisableFrameSkipping) || matches(MesenPceForceFixedResolution) ||
@@ -552,7 +558,7 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 			MesenGbaDisableFrameSkipping, MesenGbaSaveType, MesenGbaRtcType,
 			MesenPceConsoleType, MesenPceCdRomType, MesenPceDisableSprites,
 			MesenPceDisableSpritesVdc2, MesenPceDisableBackground, MesenPceDisableBackgroundVdc2,
-			MesenPceRemoveSpriteLimit, MesenPceDisableFrameSkipping, MesenPceForceFixedResolution,
+			MesenPceRemoveSpriteLimit, MesenPceDisableFrameSkipping, MesenPceDisplay, MesenPceForceFixedResolution,
 			MesenPceUseHuc6280Audio,
 			MesenSmsUseSgPalette, MesenSmsGameGearBlendFrames, MesenSmsDisableSprites,
 			MesenSmsDisableBackground, MesenSmsRemoveSpriteLimit, MesenSmsFmAudio,
@@ -767,7 +773,7 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 				{{ "None", "None" }, { "4px", "4px" }, { "8px", "8px" }, { "12px", "12px" }, { "16px", "16px" }, { NULL, NULL }},
 				"None" },
 			{ MesenAspectRatio, "Video - Aspect Ratio", "Aspect Ratio",
-				"Auto keeps the original NES/FDS or SNES display ratio. Pixel Perfect uses square source pixels after overscan cropping. Set RetroArch's aspect ratio to Core Provided.", NULL, "video",
+				"Auto keeps the original NES/FDS or SNES display ratio and uses 4:3 for PCE. Pixel Perfect uses square source pixels after overscan cropping. Set RetroArch's aspect ratio to Core Provided.", NULL, "video",
 				{{ "auto", "Auto" }, { "pixel_perfect", "Pixel Perfect" }, { NULL, NULL }},
 				"auto" },
 /*			{ MesenScreenRotation, "Video - Screen Rotation", "Screen Rotation", "Rotate screen display", NULL, "video",
@@ -925,6 +931,10 @@ uint32_t wavebeamPalette[0x40] { 0xFF6B6B6B, 0xFF001B88, 0xFF21009A, 0xFF40008C,
 			{ MesenPceDisableFrameSkipping, "System - PCE Disable Frame Skipping", "Disable Frame Skipping", "Disable PCE frame skipping", NULL, "system",
 				{{ "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL }},
 				"disabled" },
+			{ MesenPceDisplay, "Video - PCE Display", "PCE Display",
+				"Standard crops the borders automatically for 240-line output. Legacy restores the full frame and manual overscan controls.", NULL, "video",
+				{{ "standard", "Standard" }, { "legacy", "Legacy" }, { NULL, NULL }},
+				"standard" },
 			{ MesenPceForceFixedResolution, "Video - PCE Force Fixed Resolution", "Force Fixed Resolution", "Force a fixed pixel resolution", NULL, "video",
 				{{ "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL }},
 				"disabled" },
@@ -1567,7 +1577,7 @@ void libretro_probe_inputs(const char* tag)
 		if(readVariable(MesenPceDisableBackgroundVdc2, var)) pceCfg.DisableBackgroundVdc2 = (string(var.value) == "enabled");
 		if(readVariable(MesenPceRemoveSpriteLimit, var)) pceCfg.RemoveSpriteLimit = (string(var.value) == "enabled");
 		if(readVariable(MesenPceDisableFrameSkipping, var)) pceCfg.DisableFrameSkipping = (string(var.value) == "enabled");
-		if(readVariable(MesenPceForceFixedResolution, var)) pceCfg.ForceFixedResolution = (string(var.value) == "enabled");
+		pceCfg.ForceFixedResolution = readVariable(MesenPceForceFixedResolution, var) && !std::strcmp(var.value, "enabled");
 		if(readVariable(MesenPceUseHuc6280Audio, var)) pceCfg.UseHuC6280aAudio = (string(var.value) == "enabled");
 
 		if(readVariable(MesenSmsUseSgPalette, var)) smsCfg.UseSgPalette = (string(var.value) == "enabled");
@@ -1673,6 +1683,11 @@ void libretro_probe_inputs(const char* tag)
 		// Options are read before LoadRom, when the console type is not yet known.
 		nesCfg.NtscOverscan = overscanDimensions;
 		nesCfg.PalOverscan = overscanDimensions;
+		const bool legacy = readVariable(MesenPceDisplay, var) && !std::strcmp(var.value, "legacy");
+		const bool displayChanged = _pceLegacy != legacy;
+		_pceLegacy = legacy;
+		pceCfg.Overscan = legacy ? overscanDimensions :
+			OverscanDimensions{ PceConstants::RowOverscanSize, PceConstants::RowOverscanSize, 1, 1 };
 		switch(_emu->GetConsoleType()) {
 			case ConsoleType::Nes:
 				break;
@@ -1680,7 +1695,6 @@ void libretro_probe_inputs(const char* tag)
 				snesCfg.Overscan = overscanDimensions;
 				break;
 			case ConsoleType::PcEngine:
-				pceCfg.Overscan = overscanDimensions;
 				break;
 			case ConsoleType::Sms:
 				smsCfg.NtscOverscan = overscanDimensions;
@@ -1697,6 +1711,10 @@ void libretro_probe_inputs(const char* tag)
 		if((GetCurrentConsoleType() == ConsoleType::Nes || GetCurrentConsoleType() == ConsoleType::Snes) &&
 			(_pixelPerfect != pixelPerfect || wasRaw != _videoFilterRaw)) {
 			_geometryDirty = true;
+		}
+		if(GetCurrentConsoleType() == ConsoleType::PcEngine) {
+			if(displayChanged) UpdateCoreOptionDisplay();
+			if(_pixelPerfect != pixelPerfect) _geometryDirty = true;
 		}
 		_pixelPerfect = pixelPerfect;
 
@@ -1932,6 +1950,56 @@ void libretro_probe_inputs(const char* tag)
 
 	void update_input_descriptors();
 
+	// Some games change clocks during power-on. The mixed-mode filter
+	// repeats each line four times. Keep the initial geometry only when
+	// every group of four horizontal samples is also identical.
+	static bool compactPceBootFrame(const uint32_t* src, FrameInfo size, std::vector<uint32_t>& compact)
+	{
+		constexpr unsigned scale = PceConstants::InternalResMultipler;
+		if(size.Width != 256 * scale || size.Height != 240 * scale ||
+			_pceLegacy || _emu->GetSettings()->GetPcEngineConfig().ForceFixedResolution) return false;
+
+		compact.reserve(256 * 240);
+		for(unsigned y = 0; y < size.Height; y += scale) {
+			const uint32_t* row = src + y * size.Width;
+			for(unsigned x = 0; x < size.Width; x += scale) {
+				for(unsigned j = 1; j < scale; ++j) {
+					if(row[x] != row[x + j]) return false;
+				}
+				compact.push_back(row[x]);
+			}
+		}
+		return true;
+	}
+
+	// The 7 MHz filter leaves 341 pixels after the normal 18-dot crop.
+	// Follow the VDC display start for 320-dot games instead of cutting
+	// an equal amount off both sides of an off-centre active picture.
+	static unsigned pceViewport(PceConsole* console, FrameInfo& size)
+	{
+		constexpr unsigned mediumWidth = PceConstants::GetRowWidth(3) - 2 * PceConstants::RowOverscanSize * 4 / 3;
+		if(_pceLegacy || size.Width != mediumWidth) return 0;
+		const auto& hv = console->GetVdc()->GetState().HvLatch;
+		unsigned width = (hv.HorizDisplayWidth + 1) * 8;
+		// Some games actually draw more than 320 dots.
+		size.Width = std::clamp(width, 320u, mediumWidth);
+		unsigned spare = mediumWidth - size.Width;
+		if(width < 320) return spare / 2;
+		// PceVdc starts each 7 MHz row with 32 sync dots followed by HDS.
+		constexpr int origin = PceConstants::GetLeftOverscan(3) + PceConstants::RowOverscanSize * 4 / 3;
+		int start = 32 + (hv.HorizDisplayStart + 1) * 8;
+		return std::clamp(start - origin, 0, int(spare));
+	}
+
+	static void notifyGeometry()
+	{
+		if(!_geometryDirty) return;
+		retro_system_av_info avInfo = {};
+		retro_get_system_av_info(&avInfo);
+		env_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &avInfo.geometry);
+		_geometryDirty = false;
+	}
+
 	RETRO_API void retro_run()
 	{
 		bool updated = false;
@@ -1988,13 +2056,8 @@ void libretro_probe_inputs(const char* tag)
 				_emu->OnBeforeSendFrame();
 			}
 
-			if(_geometryDirty) {
-				// Notify before presenting the frame, including aspect-only changes.
-				retro_system_av_info avInfo = {};
-				retro_get_system_av_info(&avInfo);
-				env_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &avInfo.geometry);
-				_geometryDirty = false;
-			}
+			// PCE needs the current frame's clock dividers before reporting size.
+			if(!pce) notifyGeometry();
 
 			// Get the PPU frame (core provides a 16-bit PPU buffer containing
 			// palette indices/intensity bits). Use the emulator's video filter
@@ -2020,7 +2083,8 @@ void libretro_probe_inputs(const char* tag)
 					src = rawFrameBuffer.data();
 				} else {
 					if(!_videoFilter) {
-						_videoFilter.reset(_emu->GetVideoFilter());
+						// The NES composite option can still be set while hidden on PCE.
+						_videoFilter.reset(_emu->GetVideoFilter(pce));
 					}
 					FrameInfo baseSize = { frame.Width, frame.Height };
 					_videoFilter->SetBaseFrameInfo(baseSize);
@@ -2032,6 +2096,20 @@ void libretro_probe_inputs(const char* tag)
 
 				// Ensure we have valid output before displaying
 				if(src) {
+					if(pce && frame.FrameCount == 1 && compactPceBootFrame(src, outInfo, rawFrameBuffer)) {
+						outInfo = { 256, 240 };
+						pixels = rawFrameBuffer.size();
+						src = rawFrameBuffer.data();
+					}
+					const unsigned stride = outInfo.Width;
+					if(pce) {
+						src += pceViewport(static_cast<PceConsole*>(consoleIf.get()), outInfo);
+						if(_pceOutput.Width != outInfo.Width || _pceOutput.Height != outInfo.Height) {
+							_pceOutput = outInfo;
+							_geometryDirty = true;
+						}
+						notifyGeometry();
+					}
 					unsigned outW = outInfo.Width;
 					unsigned outH = outInfo.Height;
 
@@ -2043,13 +2121,13 @@ void libretro_probe_inputs(const char* tag)
 					// Keep callback data alive independently of the filter.
 					_videoFrameBuffer.resize((size_t)outW * outH);
 					if(_screenRotation == 180) {
-						for(size_t i = 0; i < pixels; ++i) {
-							_videoFrameBuffer[pixels - 1 - i] = src[i];
+						for(unsigned y = 0; y < outH; ++y) {
+							std::reverse_copy(src + y * stride, src + y * stride + outW, _videoFrameBuffer.begin() + (outH - 1 - y) * outW);
 						}
 					} else if(_screenRotation == 90) {
 						for(unsigned y = 0; y < outInfo.Height; ++y) {
 							for(unsigned x = 0; x < outInfo.Width; ++x) {
-								size_t srcIdx = (size_t)y * outInfo.Width + x;
+								size_t srcIdx = (size_t)y * stride + x;
 								unsigned dstX = outInfo.Height - 1 - y;
 								unsigned dstY = x;
 								size_t dstIdx = (size_t)dstY * outW + dstX;
@@ -2059,12 +2137,16 @@ void libretro_probe_inputs(const char* tag)
 					} else if(_screenRotation == 270) {
 						for(unsigned y = 0; y < outInfo.Height; ++y) {
 							for(unsigned x = 0; x < outInfo.Width; ++x) {
-								size_t srcIdx = (size_t)y * outInfo.Width + x;
+								size_t srcIdx = (size_t)y * stride + x;
 								unsigned dstX = y;
 								unsigned dstY = outInfo.Width - 1 - x;
 								size_t dstIdx = (size_t)dstY * outW + dstX;
 								_videoFrameBuffer[dstIdx] = src[srcIdx];
 							}
+						}
+					} else if(stride != outW) {
+						for(unsigned y = 0; y < outH; ++y) {
+							std::copy_n(src + y * stride, outW, _videoFrameBuffer.begin() + y * outW);
 						}
 					} else {
 						// Unknown rotation: fallback to non-rotated output.
@@ -2804,6 +2886,14 @@ void libretro_probe_inputs(const char* tag)
 					// Initialize PCE config with default palette (RGB333)
 					// PCE uses a 9-bit color space (RGB333 - 3 bits each for R, G, B)
 					PcEngineConfig cfg = _emu->GetSettings()->GetPcEngineConfig();
+					// Before the first frame the divider table is empty. Start at
+					// the power-on dot clock and reserve the full mixed-mode size.
+					const auto& crop = cfg.Overscan;
+					unsigned scale = cfg.ForceFixedResolution ? PceConstants::InternalResMultipler : 1;
+					_pceOutput = {
+						(PceConstants::GetRowWidth(4) - crop.Left - crop.Right) * scale,
+						(PceConstants::ScreenHeight - crop.Top - crop.Bottom) * scale
+					};
 					// Generate default RGB333 palette if not already set
 					if(cfg.Palette[0] == 0) {  // If palette is all zeros, initialize it
 						for(int rgb333 = 0; rgb333 < 512; rgb333++) {
@@ -3283,6 +3373,11 @@ void libretro_probe_inputs(const char* tag)
 				geometry.base_width = (256 - crop.Left - crop.Right) * scale;
 				geometry.base_height = (239 - crop.Top - crop.Bottom) * scale;
 			}
+		} else if(_console && _console->GetConsoleType() == ConsoleType::PcEngine && _console->GetRomFormat() != RomFormat::PceHes) {
+			geometry.base_width = _pceOutput.Width;
+			geometry.base_height = _pceOutput.Height;
+			geometry.max_width = PceConstants::InternalOutputWidth;
+			geometry.max_height = PceConstants::InternalOutputHeight;
 		} else if(_emu && _emu->GetVideoDecoder()) {
 			auto size = _emu->GetVideoDecoder()->GetFrameInfo();
 			geometry.base_width = size.Width;
@@ -3299,7 +3394,9 @@ void libretro_probe_inputs(const char* tag)
 					break;
 				case ConsoleType::Gameboy: system_ar = 10.0f / 9.0f; break;
 				case ConsoleType::Gba: system_ar = 3.0f / 2.0f; break;
-				case ConsoleType::PcEngine: system_ar = 4.0f / 3.0f; break;
+				case ConsoleType::PcEngine:
+					system_ar = _pixelPerfect && geometry.base_height ? float(geometry.base_width) / geometry.base_height : 4.0f / 3.0f;
+					break;
 				case ConsoleType::Sms: system_ar = 4.0f / 3.0f; break;
 				case ConsoleType::Ws: system_ar = 14.0f / 9.0f; break;
 				default: system_ar = 4.0f / 3.0f; break;
